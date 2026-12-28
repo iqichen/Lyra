@@ -1,0 +1,123 @@
+export interface FontOption {
+  id: string
+  label: string
+  family: string
+  format: string
+  revision: string
+}
+
+export interface VocalParams {
+  gainDb: number
+  monitorVolume: number
+  bgmVolume: number
+  highpassHz: number
+  denoise: number
+  presenceDb: number
+  wet: number
+  room: number
+  damping: number
+  monitorEnabled: boolean
+}
+
+export interface AppSettings {
+  overlayX: number | null
+  overlayY: number | null
+  fontSize: number
+  offsetMs: number
+  clickThrough: boolean
+  overlayHidden: boolean
+  bilingual: boolean
+  lyricFont: string
+  overlaySurface: 'light' | 'dark'
+  inputDevice: string | null
+  outputDevice: string | null
+  exclusiveMode: boolean
+  bgmDevice: string | null
+  vocalPreset: string
+  vocal: VocalParams
+}
+
+export interface AudioDeviceInfo {
+  name: string
+  isDefault: boolean
+  isInput: boolean
+}
+
+export interface AudioTelemetry {
+  online: boolean
+  recovering: boolean
+  monitorEnabled: boolean
+  latencyMs: number
+  rawMode: boolean
+  exclusiveActive: boolean
+  bgmActive: boolean
+  xruns: number
+  inputRmsDb: number
+  inputPeakDb: number
+  vocalRmsDb: number
+  outputRmsDb: number
+  outputPeakDb: number
+  clipping: boolean
+  error: string
+  activeInput: string
+  activeOutput: string
+  activeBgm: string
+}
+
+export interface PlaybackState {
+  connected: boolean
+  isPlaying: boolean
+  fromSmtc: boolean
+  canSeek: boolean
+  title: string
+  artist: string
+  album: string
+  trackKey: string
+  trackGeneration: number
+  revision: number
+  positionMs: number
+  durationMs: number
+  coverId: string | null
+  timestampMs: number
+}
+
+export interface LyricWord {
+  text: string
+  startMs: number
+  durationMs: number
+}
+
+export interface LyricLine {
+  startMs: number
+  durationMs: number
+  text: string
+  translation: string | null
+  words: LyricWord[]
+}
+
+export interface LyricsPayload {
+  trackKey: string
+  trackGeneration: number
+  title: string
+  artist: string
+  album: string
+  source: string
+  hasTranslation: boolean
+  durationMs: number
+  lines: LyricLine[]
+}
+
+export interface MediaSnapshot {
+  playback: PlaybackState
+  lyrics: LyricsPayload | null
+}
+
+export interface BootstrapPayload {
+  settings: AppSettings
+  playback: PlaybackState
+  lyrics: LyricsPayload | null
+  fonts: FontOption[]
+  devices: AudioDeviceInfo[]
+  telemetry: AudioTelemetry
+  ktvActive: boolean
+}

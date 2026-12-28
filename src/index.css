@@ -1,0 +1,90 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  text-rendering: geometricPrecision;
+}
+
+/* Smooth Apple Music-style fluid background drift */
+@keyframes lyraDriftA {
+  0% {
+    transform: translate(-6%, -4%) scale(1.22) rotate(0deg);
+  }
+  50% {
+    transform: translate(6%, 5%) scale(1.34) rotate(8deg);
+  }
+  100% {
+    transform: translate(-6%, -4%) scale(1.22) rotate(0deg);
+  }
+}
+
+@keyframes lyraDriftB {
+  0% {
+    transform: translate(7%, 6%) scale(1.3) rotate(0deg);
+  }
+  50% {
+    transform: translate(-7%, -5%) scale(1.18) rotate(-10deg);
+  }
+  100% {
+    transform: translate(7%, 6%) scale(1.3) rotate(0deg);
+  }
+}
+
+.animate-drift-a {
+  animation: lyraDriftA 26s ease-in-out infinite;
+}
+
+.animate-drift-b {
+  animation: lyraDriftB 34s ease-in-out infinite;
+}
+
+/* Custom sleek Amber Gold range sliders for the KTV vocal mixer */
+input[type='range'].lyra-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.14);
+  background-image: linear-gradient(90deg, #f59e0b, #fde68a);
+  background-repeat: no-repeat;
+  cursor: pointer;
+  outline: none;
+}
+
+input[type='range'].lyra-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.65), 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 0.12s ease;
+}
+
+input[type='range'].lyra-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+}
+
+/* Subtle dark scrollbar for lyrics & mixer */
+.lyra-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.lyra-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.lyra-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+.lyra-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
