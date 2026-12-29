@@ -98,6 +98,8 @@ export interface AudioTelemetry {
   rawMode: boolean
   exclusiveActive: boolean
   bgmActive: boolean
+  bgmPitchSemitones: number
+  bgmPitchDelayMs: number
   xruns: number
   inputRmsDb: number
   inputPeakDb: number

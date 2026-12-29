@@ -59,6 +59,8 @@ export const api = {
     invoke<AudioTelemetry>('set_audio_devices', { inputDevice, outputDevice }),
   setBgmDevice: (bgmDevice: string | null) =>
     invoke<AudioTelemetry>('set_bgm_device', { bgmDevice }),
+  setBgmPitch: (semitones: number) =>
+    invoke<AudioTelemetry>('set_bgm_pitch', { semitones }),
   setVocalParams: (params: VocalParams, preset?: string | null) =>
     invoke<AppSettings>('set_vocal_params', { params, preset: preset ?? null }),
   applyVocalPreset: (preset: string) => invoke<AppSettings>('apply_vocal_preset', { preset }),

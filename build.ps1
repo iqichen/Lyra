@@ -6,6 +6,10 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
+Write-Host "0/2 Syncing global version from package.json..."
+node (Join-Path $root 'scripts\sync-version.mjs')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 Write-Host "1/2 Building React frontend..."
 npm run build
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

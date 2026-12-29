@@ -216,6 +216,7 @@ pub(super) fn spawn_background_loops(
                 {
                     let mut media = state_smtc.media.lock().unwrap();
                     if step.track_changed {
+                        state_smtc.audio.set_bgm_pitch(0);
                         state_smtc
                             .active_track_gen
                             .store(pb.track_generation, Ordering::Release);

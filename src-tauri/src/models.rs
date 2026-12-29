@@ -210,6 +210,8 @@ pub struct AudioDeviceInfo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioTelemetry {
+    pub bgm_pitch_semitones: i8,
+    pub bgm_pitch_delay_ms: f32,
     pub session_id: u64,
     pub bridge_reconnecting: bool,
     pub output_format: String,

@@ -22,6 +22,7 @@ export function sameIndicators(a: AudioTelemetry | null, b: AudioTelemetry): boo
     a.recording === b.recording && a.recordingSec === b.recordingSec &&
     a.recordingFailed === b.recordingFailed && a.feedbackLimited === b.feedbackLimited &&
     a.bgmActive === b.bgmActive && a.bridgeReconnecting === b.bridgeReconnecting &&
+    a.bgmPitchSemitones === b.bgmPitchSemitones && a.bgmPitchDelayMs === b.bgmPitchDelayMs &&
     a.clipping === b.clipping && a.denoiseDelayMs === b.denoiseDelayMs &&
     (!b.monitorEnabled || (a.inputPeakDb <= -95) === (b.inputPeakDb <= -95))
 }

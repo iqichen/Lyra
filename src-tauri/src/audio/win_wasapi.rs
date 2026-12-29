@@ -1193,6 +1193,7 @@ pub(super) fn start_duplex(
                 // so the real-time loop NEVER performs heap allocation!
                 let dsp = VocalDsp::new(info.sample_rate);
                 let denoiser = DenoiseBuffer::new(buf_frames as usize);
+                let pitch = crate::pitch::Pitch::new(info.sample_rate);
                 let bgm_src = crate::backing::BackingSrc::new(bgm_rate, info.sample_rate);
 
                 let prime_frames = period.min(buf_frames);
@@ -1207,6 +1208,7 @@ pub(super) fn start_duplex(
                 Ok((
                     client, render, info, period, buf_frames, out_excl, event, dsp, denoiser,
                     bgm_src,
+                    pitch,
                 ))
             })();
 
@@ -1221,6 +1223,7 @@ pub(super) fn start_duplex(
                 mut dsp,
                 mut denoiser,
                 mut bgm_src,
+                mut pitch,
             ) = match init_res {
                 Ok(v) => {
                     let _ = ren_tx.send(Ok((v.2.sample_rate, v.3, v.5, v.2.kind.format_code())));
@@ -1510,6 +1513,23 @@ pub(super) fn start_duplex(
                     }
                     bgm_l_block.resize(frames, 0.0);
                     bgm_r_block.resize(frames, 0.0);
+                }
+
+                // Only the resampled backing feeds the vocoder, before the common WAV/output mix.
+                let semitones = ren_params.bgm_pitch_semitones.load(Ordering::Relaxed);
+                let old_delay = pitch.latency_ms();
+                if semitones != 0 || old_delay != 0.0 {
+                    if mix_bgm && bgm_primed {
+                        pitch.process(&mut bgm_l_block, &mut bgm_r_block, semitones);
+                    } else {
+                        pitch.reset();
+                    }
+                    if pitch.latency_ms() != old_delay {
+                        ren_meters.bgm_pitch_delay_us.store(
+                            (pitch.latency_ms() * 1000.0).round() as u32,
+                            Ordering::Relaxed,
+                        );
+                    }
                 }
 
                 // 3. Optional continuous RNNoise (bypass at zero; zero heap alloc!)

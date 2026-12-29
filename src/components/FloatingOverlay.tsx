@@ -121,7 +121,7 @@ export function FloatingOverlay() {
     clock.setActive(overlayVisible)
   }, [clock, overlayVisible])
 
-  const offsetMs = settings?.offsetMs ?? 0
+  const offsetMs = (settings?.offsetMs ?? 0) - Math.round(live?.bgmPitchDelayMs ?? 0)
   const activeIdx = useActiveLineIndex(clock, lines, offsetMs)
   const { fontFamily } = useLyricFont(fonts, settings?.lyricFont, overlayVisible)
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { isTauri } from '@tauri-apps/api/core'
 import {
   ChevronUp, Minus, Plus, Maximize2, Minimize2, X, SkipBack, Play, Pause, SkipForward,
@@ -67,7 +67,12 @@ function RecordButton({ stage }: { stage: Stage }) {
   }, [t?.recordingFailed, showToast])
   return (
     <button
-      className="flex shrink-0 h-10 min-w-10 min-[1280px]:h-11 min-[1280px]:min-w-11 items-center justify-center rounded-full px-2 min-[1280px]:px-2.5 hover:bg-white/[0.08] text-xs font-mono tabular-nums"
+      className={
+        'flex shrink-0 h-9 min-w-9 items-center justify-center rounded-full text-xs font-mono tabular-nums transition-colors ' +
+        (recording
+          ? 'px-2.5 text-rose-300 bg-rose-500/[0.14] hover:bg-rose-500/[0.22]'
+          : 'px-2 text-white/60 hover:text-white hover:bg-white/[0.08]')
+      }
       disabled={pending || !stage.settings}
       onClick={toggle}
       title={recording ? '点击停止并保存录音' : '开始录制 WAV'}
@@ -75,7 +80,7 @@ function RecordButton({ stage }: { stage: Stage }) {
       <span className={'flex h-4 w-4 items-center justify-center rounded-full border border-current ' + (recording ? 'text-rose-400' : '')}>
         <i className={'dot ' + (recording ? 'bg-rose-400 animate-pulse' : 'bg-current')} />
       </span>
-      <span className={'overflow-hidden transition-[max-width,opacity] duration-200 ' + (recording ? 'max-w-20 opacity-100' : 'max-w-0 opacity-0')}>
+      <span className={'overflow-hidden transition-[max-width,opacity] duration-200 ' + (recording ? 'max-w-16 opacity-100' : 'max-w-0 opacity-0')}>
         {recording && <span className="pl-1.5">{formatTime(t.recordingSec * 1000)}</span>}
       </span>
     </button>
@@ -109,7 +114,44 @@ export function KtvStage() {
   const drag = fullscreen ? {} : { 'data-tauri-drag-region': true }
   const format = t?.outputFormat?.trim().replace(' bit', '-bit')
   const quality = format === '—' ? '' : format
-  const delay = (monitorOn && latencyMs != null ? latencyMs : 0).toFixed(1) + ' ms'
+  const activeLatency = monitorOn && t?.online && !t.recovering && latencyMs != null ? latencyMs : null
+  const delay = (activeLatency ?? 0).toFixed(1) + ' ms'
+  const latencyTier =
+    activeLatency == null ? 'idle' : activeLatency < 10 ? 'good' : activeLatency <= 50 ? 'warn' : 'high'
+  const latencyDot =
+    latencyTier === 'good'
+      ? 'bg-emerald-400 animate-pulse'
+      : latencyTier === 'warn'
+        ? 'bg-amber-300 animate-pulse'
+        : latencyTier === 'high'
+          ? 'bg-rose-400 animate-pulse'
+          : 'bg-white/30'
+  const latencyText =
+    latencyTier === 'good'
+      ? 'text-emerald-300/90'
+      : latencyTier === 'warn'
+        ? 'text-amber-200/85'
+        : latencyTier === 'high'
+          ? 'text-rose-300/95'
+          : 'text-white/40'
+  const highLatencyWarned = useRef(false)
+  useEffect(() => {
+    if (latencyTier === 'high') {
+      if (highLatencyWarned.current) return
+      const timer = window.setTimeout(() => {
+        highLatencyWarned.current = true
+        showToast('当前音频延迟超过 50 ms，请检查音频设置')
+      }, 1500)
+      return () => window.clearTimeout(timer)
+    }
+    if (!monitorOn || !t?.online || (activeLatency != null && activeLatency <= 45)) {
+      highLatencyWarned.current = false
+    }
+  }, [latencyTier, monitorOn, t?.online, activeLatency, showToast])
+  const pitchSemitones = t?.bgmPitchSemitones ?? 0
+  const pitchLabel = pitchSemitones === 0 ? '原调' : `${formatSigned(pitchSemitones)}调`
+  const pitchReady = !!t?.online && !!t?.bgmActive
+  const lyricOffsetMs = offsetMs - Math.round(t?.bgmPitchDelayMs ?? 0)
   const offline = stage.inputDevices.length ? '音频未连接' : '未检测到麦克风'
   const warning = t?.feedbackLimited && monitorOn
     ? '疑似啸叫，已降低人声约 12 dB，请先调低总音量并移开麦克风'
@@ -160,7 +202,7 @@ export function KtvStage() {
         key={playback?.trackGeneration}
         lines={stage.lines}
         clock={clock}
-        offsetMs={offsetMs}
+        offsetMs={lyricOffsetMs}
         bilingual={!!settings?.bilingual}
         fontFamily={stage.fontFamily}
         lyricColor={settings?.lyricColor}
@@ -214,19 +256,28 @@ export function KtvStage() {
           >
             {[playback?.title, playback?.artist].filter(Boolean).join(' · ') || '等待播放'}
           </div>
-          <div className="pointer-events-none select-none mt-0.5 flex items-center justify-center gap-1.5 text-[10px] min-[900px]:text-[11px] font-mono tabular-nums text-white/40">
-            <i className={'dot shrink-0 ' + (monitorOn ? 'bg-amber-300 animate-pulse' : 'bg-white/30')} />
+          <div
+            className={
+              'select-none mt-0.5 flex items-center justify-center gap-1.5 text-[10px] min-[900px]:text-[11px] font-mono tabular-nums text-white/40 ' +
+              (latencyTier === 'high' ? 'cursor-pointer hover:text-rose-200' : 'pointer-events-none')
+            }
+            data-panel={latencyTier === 'high' ? '' : undefined}
+            title={latencyTier === 'high' ? '音频延迟超过 50 ms，点击检查音频设置' : undefined}
+            onClick={latencyTier === 'high' ? () => setPanel('engine') : undefined}
+          >
+            <i className={'dot shrink-0 ' + latencyDot} />
             <span>
-              {monitorOn && t?.online && !t.recovering ? (
+              {activeLatency != null ? (
                 <>
                   {quality && quality + ' · '}
-                  <span className="text-amber-200/80">{delay}</span>
+                  <span className={latencyText}>{delay}</span>
                 </>
               ) : status}
             </span>
           </div>
         </div>
         <div {...drag} className="flex h-full items-center justify-end min-w-0 gap-1 min-[1000px]:gap-1.5">
+          <RecordButton stage={stage} />
           <button
             disabled={!settings}
             className="stage-icon"
@@ -286,22 +337,55 @@ export function KtvStage() {
             onSeek={stage.handleSeek}
           />
           <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 whitespace-nowrap px-1 min-[900px]:px-4 min-[1280px]:px-6">
-            <div className="flex min-w-0 items-center gap-1 min-[1280px]:gap-2">
-              <RecordButton stage={stage} />
+            <div className="flex min-w-0 items-center gap-1 min-[1000px]:gap-1.5 min-[1280px]:gap-2">
               <button
                 data-trigger="sound" title="声音预设"
                 aria-expanded={panel === 'sound'}
                 disabled={!settings}
-                className="flex min-w-0 h-9 min-[900px]:h-10 min-[1280px]:h-11 items-center gap-1 min-[1280px]:gap-1.5 rounded-full px-3 text-xs min-[1280px]:text-[13px] text-white/75 hover:text-white hover:bg-white/[0.08] aria-expanded:bg-white/[0.11] aria-expanded:text-white"
+                className="flex min-w-0 h-9 min-[900px]:h-10 min-[1280px]:h-11 items-center gap-1 min-[1280px]:gap-1.5 rounded-full px-2.5 min-[1280px]:px-3 text-xs min-[1280px]:text-[13px] text-white/75 hover:text-white hover:bg-white/[0.08] aria-expanded:bg-white/[0.11] aria-expanded:text-white"
                 data-panel
                 onClick={() => setPanel(panel === 'sound' ? null : 'sound')}
               >
                 <span className="max-w-12 min-[740px]:max-w-20 truncate">{preset}</span>
-                <ChevronUp size={13} className={'shrink-0 transition-transform duration-150' + (panel === 'sound' ? ' rotate-180' : '') + (t?.recording ? ' max-[739px]:hidden' : '')} />
+                <ChevronUp size={13} className={'shrink-0 transition-transform duration-150' + (panel === 'sound' ? ' rotate-180' : '')} />
                 {settings?.profile && (
                   <i className={'dot shrink-0 ' + (settings.profile.preset === settings.vocalPreset ? 'bg-emerald-300' : 'bg-amber-300')} />
                 )}
               </button>
+              <div
+                role="group"
+                aria-label="伴奏升降调"
+                className={
+                  'flex shrink-0 items-center transition-colors ' +
+                  (pitchReady ? 'text-white/40 hover:text-white/80' : 'text-white/20 opacity-60')
+                }
+              >
+                <button
+                  disabled={!pitchReady || pitchSemitones <= -6}
+                  className="grid h-9 w-5 min-[1280px]:h-11 min-[1280px]:w-7 place-items-center rounded-full hover:text-white hover:bg-white/[0.08] disabled:opacity-35 disabled:hover:bg-transparent"
+                  title={pitchReady ? '伴奏降半音' : '需连接 VB-Cable 伴奏桥'}
+                  onClick={() => void stage.setBgmPitch(pitchSemitones - 1)}
+                >
+                  <Minus size={13} />
+                </button>
+                <button
+                  disabled={!pitchReady}
+                  className={`h-9 min-[900px]:h-10 min-w-8 min-[1280px]:h-11 min-[1280px]:min-w-[44px] px-1 rounded-full font-mono tabular-nums text-[11px] min-[1280px]:text-xs hover:text-white hover:bg-white/[0.08] disabled:hover:bg-transparent ${pitchSemitones !== 0 ? 'text-amber-300' : 'text-white/50'}`}
+                  title={pitchReady ? '点击恢复原调（切歌自动归零）' : '需连接 VB-Cable 伴奏桥'}
+                  onClick={() => void stage.setBgmPitch(0)}
+                >
+                  {pitchLabel}
+                </button>
+                <button
+                  disabled={!pitchReady || pitchSemitones >= 6}
+                  className="grid h-9 w-5 min-[1280px]:h-11 min-[1280px]:w-7 place-items-center rounded-full hover:text-white hover:bg-white/[0.08] disabled:opacity-35 disabled:hover:bg-transparent"
+                  title={pitchReady ? '伴奏升半音' : '需连接 VB-Cable 伴奏桥'}
+                  onClick={() => void stage.setBgmPitch(pitchSemitones + 1)}
+                >
+                  <Plus size={13} />
+                </button>
+              </div>
+              <span className="h-3 w-px bg-white/[0.08] shrink-0 max-[860px]:hidden" />
               <div role="group" aria-label="歌词偏移" className="flex shrink-0 items-center text-white/35 hover:text-white/75 transition-colors">
                 <button
                   className="grid h-9 w-5 min-[1280px]:h-11 min-[1280px]:w-7 place-items-center rounded-full hover:text-white hover:bg-white/[0.08]"

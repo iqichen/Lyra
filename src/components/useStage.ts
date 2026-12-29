@@ -318,6 +318,16 @@ export function useStage() {
     }
   }
 
+  const setBgmPitch = async (semitones: number) => {
+    const clamped = Math.max(-6, Math.min(6, Math.round(semitones)))
+    try {
+      const next = await api.setBgmPitch(clamped)
+      setTelemetry(next)
+    } catch (err) {
+      showToast(String(err))
+    }
+  }
+
   const handleTestTone = async () => {
     try {
       await api.playTestTone()
@@ -406,6 +416,7 @@ export function useStage() {
     routeBusy,
     switchOutput,
     toggleMonitor,
+    setBgmPitch,
     updateVocal,
     presets,
     group,

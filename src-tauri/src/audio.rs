@@ -1,5 +1,5 @@
 mod routes;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -17,6 +17,8 @@ struct AtomicVocalParams {
     gain_db: AtomicU32,
     monitor_volume: AtomicU32,
     bgm_volume: AtomicU32,
+    // Session only. VocalParams updates must leave this untouched.
+    bgm_pitch_semitones: AtomicI8,
     highpass_hz: AtomicU32,
     denoise: AtomicU32,
     bypass: AtomicBool,
@@ -37,6 +39,7 @@ impl AtomicVocalParams {
             gain_db: AtomicU32::new(0),
             monitor_volume: AtomicU32::new(0),
             bgm_volume: AtomicU32::new(0),
+            bgm_pitch_semitones: AtomicI8::new(0),
             highpass_hz: AtomicU32::new(0),
             denoise: AtomicU32::new(0),
             bypass: AtomicBool::new(false),
@@ -208,6 +211,7 @@ struct AtomicMeters {
     xruns: AtomicU32,
     dropped_frames: AtomicU32,
     mic_queue_us: AtomicU32,
+    bgm_pitch_delay_us: AtomicU32,
     denoise_delay_us: AtomicU32,
     clip_until_ms: AtomicU64,
     test_tone_samples: AtomicU32,
@@ -232,6 +236,7 @@ impl AtomicMeters {
             xruns: AtomicU32::new(0),
             dropped_frames: AtomicU32::new(0),
             mic_queue_us: AtomicU32::new(0),
+            bgm_pitch_delay_us: AtomicU32::new(0),
             denoise_delay_us: AtomicU32::new(0),
             clip_until_ms: AtomicU64::new(0),
             test_tone_samples: AtomicU32::new(0),
@@ -290,6 +295,7 @@ impl AtomicMeters {
         self.xruns.store(0, Ordering::Relaxed);
         self.dropped_frames.store(0, Ordering::Relaxed);
         self.mic_queue_us.store(0, Ordering::Relaxed);
+        self.bgm_pitch_delay_us.store(0, Ordering::Relaxed);
         self.denoise_delay_us.store(0, Ordering::Relaxed);
         self.clip_until_ms.store(0, Ordering::Relaxed);
         self.test_tone_samples.store(0, Ordering::Relaxed);
@@ -710,6 +716,10 @@ impl VocalAudioEngine {
         recorder.set(enabled.then_some(st.output_rate))
     }
 
+    pub fn set_bgm_pitch(&self, semitones: i8) {
+        self.params.bgm_pitch_semitones.store(semitones.clamp(-6, 6), Ordering::Relaxed);
+    }
+
     pub fn telemetry(&self) -> AudioTelemetry {
         let st = self.status.lock().unwrap().clone();
         let (recording, recorded, recording_failed) = st.recorder.as_ref()
@@ -717,6 +727,10 @@ impl VocalAudioEngine {
         let connected = self.meters.bridge_connected.load(Ordering::Acquire);
         AudioTelemetry {
             session_id: st.session_id,
+            bgm_pitch_semitones: self.params.bgm_pitch_semitones.load(Ordering::Relaxed),
+            bgm_pitch_delay_ms: if st.running && st.bgm_active && connected {
+                self.meters.bgm_pitch_delay_us.load(Ordering::Relaxed) as f32 / 1000.0
+            } else { 0.0 },
             bridge_reconnecting: st.bgm_active && !connected,
             recording,
             recording_sec: recorded / u64::from(st.output_rate.max(1)),

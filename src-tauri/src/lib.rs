@@ -8,6 +8,7 @@ mod events;
 mod fonts;
 mod lyrics;
 mod models;
+mod pitch;
 mod recording;
 mod qrc_crypto;
 mod settings;
@@ -834,6 +835,12 @@ fn apply_vocal_preset(
 }
 
 #[tauri::command]
+fn set_bgm_pitch(state: State<'_, Arc<AppState>>, semitones: i8) -> AudioTelemetry {
+    state.audio.set_bgm_pitch(semitones);
+    state.audio.telemetry()
+}
+
+#[tauri::command]
 fn set_monitor_enabled(
     state: State<'_, Arc<AppState>>,
     enabled: bool,
@@ -1134,6 +1141,7 @@ pub fn run() {
             set_vocal_params,
             apply_voice_check,
             apply_vocal_preset,
+            set_bgm_pitch,
             set_monitor_enabled,
             play_test_tone,
         ])

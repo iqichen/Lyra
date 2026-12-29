@@ -127,6 +127,8 @@ export function createStageDemo(native: Api) {
     monitorEnabled: true,
     exclusiveActive: true,
     bgmActive: true,
+    bgmPitchSemitones: 0,
+    bgmPitchDelayMs: 0,
     latencyMs: 3.7,
     outputRate: 48000,
     outputFormat: '24 bit',
@@ -284,6 +286,13 @@ export function createStageDemo(native: Api) {
         exclusiveActive: true,
         bgmActive: true,
         activeBgm: bgmDevice ?? devices[1].name,
+      })
+    },
+    setBgmPitch: async (semitones) => {
+      const clamped = Math.max(-6, Math.min(6, Math.round(semitones)))
+      return audio({
+        bgmPitchSemitones: clamped,
+        bgmPitchDelayMs: clamped === 0 ? 0 : 42.7,
       })
     },
     setSpeakerRoute: async (output) => {
