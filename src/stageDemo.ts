@@ -325,6 +325,13 @@ export function createStageDemo(native: Api) {
         vocal: tuning ? { ...settings.vocal, gainDb: tuning.gainDb } : original,
       })
     },
+    getTopSongs: async () => [
+      { id: 97773, title: '晴天', artist: '周杰伦', album: '叶惠美', durationMs: 269000 },
+      { id: 102065756, title: '告白气球', artist: '周杰伦', album: '周杰伦的床边故事', durationMs: 215000 },
+      { id: 247347346, title: '嘉宾', artist: '张远', album: '嘉宾', durationMs: 333000 },
+      { id: 4830342, title: '淘汰', artist: '陈奕迅', album: '认了吧', durationMs: 285000 },
+      { id: 212877900, title: '等你下课', artist: '周杰伦 / 杨瑞代', album: '等你下课', durationMs: 270000 },
+    ],
     openRecordingsDir: desktopOnly,
     openFontsDir: desktopOnly,
     playTestTone: desktopOnly,

@@ -75,7 +75,7 @@ export class PlaybackClock {
 
     // While playing the same track, briefly ignore stale pre-seek SMTC snapshots
     if (nowPerf < this.seekHoldUntilPerf) {
-      if (Math.abs(incomingPos - this.now()) > 1200) {
+      if (Math.abs(incomingPos - this.now()) > 1800) {
         return
       }
       this.seekHoldUntilPerf = 0
@@ -116,7 +116,7 @@ export class PlaybackClock {
         : Math.max(0, targetMs)
     this.anchorPerf = nowPerf
     this.driftOffsetMs = 0
-    this.seekHoldUntilPerf = nowPerf + 750
+    this.seekHoldUntilPerf = nowPerf + 1800
     if (this.active) this.notifyAll()
   }
 

@@ -54,6 +54,38 @@ pub(crate) fn detect_image_mime(bytes: &[u8], raw_mime: &str) -> Option<String> 
     None
 }
 
+pub(crate) fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
+        let w = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+        let h = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    let mut data = bytes.strip_prefix(&[0xff, 0xd8])?;
+    while data.first() == Some(&0xff) {
+        while data.first() == Some(&0xff) {
+            data = &data[1..];
+        }
+        let (&marker, segment) = data.split_first()?;
+        match marker {
+            0xd9 | 0xda => return None,
+            0x01 | 0xd0..=0xd7 => {
+                data = segment;
+                continue;
+            }
+            _ => {}
+        }
+        let len = u16::from_be_bytes(segment.get(..2)?.try_into().ok()?) as usize;
+        let payload = segment.get(2..len)?;
+        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+            let h = u16::from_be_bytes(payload.get(1..3)?.try_into().ok()?);
+            let w = u16::from_be_bytes(payload.get(3..5)?.try_into().ok()?);
+            return (w > 0 && h > 0).then_some((w.into(), h.into()));
+        }
+        data = &segment[len..];
+    }
+    None
+}
+
 /// Builds a stable normalized track identity combining title, artist, and album.
 /// Distinguishes same-title/same-artist songs from different albums (e.g. studio vs compilation/live)
 /// without embedding volatile duration ticks that would cause false track changes.
@@ -157,7 +189,10 @@ mod win_impl {
     struct CoverJob {
         track_generation: u64,
         track_key: String,
-        thumb: AgileReference<IRandomAccessStreamReference>,
+        thumb: Option<AgileReference<IRandomAccessStreamReference>>,
+        title: String,
+        artist: String,
+        album: String,
         reject_stale_hash: Option<u64>,
         default_cover_hash: Option<u64>,
     }
@@ -180,6 +215,8 @@ mod win_impl {
                 .name("lyra-cover-worker".into())
                 .spawn(move || unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                    let mut attempted = None;
+                    let mut upgraded = false;
                     loop {
                         let job = {
                             let (lock, cvar) = &*worker_slot;
@@ -190,29 +227,68 @@ mod win_impl {
                             guard.take().unwrap()
                         };
 
-                        if let Ok(thumb) = job.thumb.resolve() {
-                            if let Some((bytes, mime)) = read_thumbnail_bytes(&thumb) {
-                                let hash = fnv1a_hash(&bytes);
-                                if job.default_cover_hash == Some(hash) {
-                                    continue;
-                                }
-                                if job.reject_stale_hash == Some(hash) {
-                                    continue;
-                                }
-                                let id = format!("c{nonce:08x}_{hash:016x}");
-                                let asset = CoverAsset {
-                                    id,
-                                    bytes: Arc::from(bytes),
-                                    mime,
-                                };
-                                on_ready(CoverReady {
-                                    track_generation: job.track_generation,
-                                    track_key: job.track_key,
-                                    asset,
-                                    hash,
-                                });
-                            }
+                        let key = (job.track_generation, job.track_key.clone());
+                        let tried = attempted.as_ref() == Some(&key);
+                        if tried && upgraded {
+                            continue;
                         }
+                        let original = job.thumb.and_then(|t| t.resolve().ok())
+                            .and_then(|t| read_thumbnail_bytes(&t))
+                            .filter(|(bytes, _)| {
+                                let hash = Some(fnv1a_hash(bytes));
+                                hash != job.default_cover_hash && hash != job.reject_stale_hash
+                            });
+                        let large = original.as_ref().and_then(|(b, _)| image_dimensions(b))
+                            .is_some_and(|(w, h)| w >= 500 && h >= 500);
+                        let hd = if large {
+                            attempted = Some(key);
+                            upgraded = true;
+                            None
+                        } else if tried {
+                            None
+                        } else {
+                            // Bound the entire lookup, including DNS, both hosts and image transfer.
+                            // Late results can only reach this job's private receiver.
+                            attempted = Some(key);
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                let _ = tx.send(crate::catalog::hd_cover(&job.title, &job.artist, &job.album));
+                            });
+                            let deadline = Instant::now() + Duration::from_millis(2500);
+                            let result = loop {
+                                let left = deadline.saturating_duration_since(Instant::now());
+                                match rx.recv_timeout(left.min(Duration::from_millis(100))) {
+                                    Ok(result) => break result,
+                                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
+                                    Err(_) if Instant::now() >= deadline => break None,
+                                    Err(_) => {
+                                        if worker_slot.0.lock().unwrap().as_ref().is_some_and(|next| {
+                                            next.track_generation != job.track_generation
+                                                || next.track_key != job.track_key
+                                        }) {
+                                            break None;
+                                        }
+                                    }
+                                }
+                            };
+                            upgraded = result.is_some();
+                            result
+                        };
+                        let thumb_hash = original.as_ref().map(|(b, _)| fnv1a_hash(b));
+                        let Some((bytes, mime)) = hd.or(original) else { continue };
+                        let hash = fnv1a_hash(&bytes);
+                        let asset = CoverAsset {
+                            id: format!("c{nonce:08x}_{hash:016x}"),
+                            bytes: Arc::from(bytes),
+                            mime,
+                        };
+                        on_ready(CoverReady {
+                            track_generation: job.track_generation,
+                            track_key: job.track_key,
+                            asset,
+                            // Compare future SMTC thumbnails against the original, not the download.
+                            hash: thumb_hash.unwrap_or(hash),
+                        });
                     }
                 })
                 .ok();
@@ -244,6 +320,17 @@ mod win_impl {
         } else {
             Some(fnv1a_hash(&bytes))
         }
+    }
+
+    struct ClientSeek {
+        sent: Instant,
+        restore_pause: bool,
+        pause_sent: Option<Instant>,
+    }
+
+    pub(super) fn client_seek_target(position: i64, duration: i64, playing: bool) -> (u32, bool) {
+        let sec = position.clamp(0, duration.max(0)) / 1000;
+        (sec.min(u32::MAX as i64) as u32, !playing)
     }
 
     /// Event-driven + low-frequency-fallback Windows 11 SMTC tracker for QQ Music.
@@ -288,7 +375,7 @@ mod win_impl {
 
         // Playback & timeline anchor state
         playing: bool,
-        can_seek: bool,
+        client_seek: Option<ClientSeek>,
         playback_rate: f64,
         start_ms: i64,
         min_seek_ms: i64,
@@ -344,7 +431,7 @@ mod win_impl {
                 cover_retry_until: past,
                 last_cover_submit: past,
                 playing: false,
-                can_seek: false,
+                client_seek: None,
                 playback_rate: 1.0,
                 start_ms: 0,
                 min_seek_ms: 0,
@@ -411,7 +498,7 @@ mod win_impl {
             self.cover_retry_until = past;
             self.last_cover_submit = past;
             self.playing = false;
-            self.can_seek = false;
+            self.client_seek = None;
             self.playback_rate = 1.0;
             self.start_ms = 0;
             self.min_seek_ms = 0;
@@ -683,9 +770,6 @@ mod win_impl {
                         status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
                     pb_read_ok = true;
                 }
-                if let Ok(controls) = info.Controls() {
-                    self.can_seek = controls.IsPlaybackPositionEnabled().unwrap_or(false);
-                }
                 self.playback_rate = info.PlaybackRate().and_then(|r| r.Value()).ok()
                     .filter(|r| r.is_finite() && (0.25..=4.0).contains(r))
                     .unwrap_or(1.0);
@@ -823,7 +907,11 @@ mod win_impl {
                             track_changed = true;
                             self.track_generation = self.track_generation.wrapping_add(1);
                             self.prev_track_cover_hash = self.cached_cover_hash;
-                            self.prev_track_album = self.cached_album.clone();
+                            self.prev_track_album = if self.cached_artist == new_artist {
+                                self.cached_album.clone()
+                            } else {
+                                String::new()
+                            };
 
                             self.cached_title = new_title;
                             self.cached_artist = new_artist;
@@ -852,28 +940,46 @@ mod win_impl {
                                 && self.last_cover_submit.elapsed().as_millis() >= 420;
 
                         if need_cover && !self.cached_track_key.is_empty() {
-                            if let Ok(thumb) = props.Thumbnail() {
-                                if let Ok(agile_thumb) = AgileReference::new(&thumb) {
-                                    self.last_cover_submit = now;
-                                    // If album changed, reject stale previous-track cover hash during settle!
-                                    let reject_stale = if !self.cached_album.is_empty()
-                                        && self.cached_album == self.prev_track_album
-                                    {
-                                        None
-                                    } else {
-                                        self.prev_track_cover_hash
-                                    };
-                                    self.cover_worker.submit(CoverJob {
-                                        track_generation: self.track_generation,
-                                        track_key: self.cached_track_key.clone(),
-                                        thumb: agile_thumb,
-                                        reject_stale_hash: reject_stale,
-                                        default_cover_hash: self.default_cover_hash,
-                                    });
-                                }
-                            }
+                            let thumb = props.Thumbnail().ok().and_then(|t| AgileReference::new(&t).ok());
+                            self.last_cover_submit = now;
+                            let reject_stale = if !self.cached_album.is_empty()
+                                && self.cached_album == self.prev_track_album
+                            {
+                                None
+                            } else {
+                                self.prev_track_cover_hash
+                            };
+                            self.cover_worker.submit(CoverJob {
+                                track_generation: self.track_generation,
+                                track_key: self.cached_track_key.clone(),
+                                title: self.cached_title.clone(),
+                                artist: self.cached_artist.clone(),
+                                album: self.cached_album.clone(),
+                                thumb,
+                                reject_stale_hash: reject_stale,
+                                default_cover_hash: self.default_cover_hash,
+                            });
                         }
                     }
+                }
+            }
+
+            // /seekto resumes playback. Wait for Playing, then request Pause without
+            // waiting on WinRT. Stop retrying on confirmation, track change or timeout.
+            if track_changed || self.client_seek.as_ref().is_some_and(|s| s.sent.elapsed() >= Duration::from_millis(2500)) {
+                self.client_seek = None;
+            }
+            if let Some(seek) = &mut self.client_seek {
+                if seek.restore_pause && pb_read_ok {
+                    if self.playing {
+                        if seek.pause_sent.is_none_or(|at| at.elapsed() >= Duration::from_millis(350)) {
+                            let _ = session.TryPauseAsync();
+                            seek.pause_sent = Some(Instant::now());
+                        }
+                    } else if seek.pause_sent.is_some() {
+                        seek.restore_pause = false;
+                    }
+                    self.playing = false;
                 }
             }
 
@@ -927,7 +1033,20 @@ mod win_impl {
                         && predicted_before >= tl_end_ms.saturating_sub(8_000)
                         && tl_norm_pos_ms <= 3_500;
 
-                    if !self.playing {
+                    // Ignore pre-command samples in transit and whole-second rounding.
+                    let readback = if self.playing && tl_updated_changed && (0..2_000).contains(&age_ms) {
+                        tl_norm_pos_ms + media_age_ms
+                    } else {
+                        tl_norm_pos_ms
+                    };
+                    let settling = self.client_seek.as_ref().is_some_and(|s| {
+                        s.sent.elapsed() < Duration::from_millis(600)
+                            || (readback - predicted_before).abs() <= 1_100
+                    });
+                    if settling {
+                        self.anchor_pos_ms = predicted_before;
+                        self.anchor_instant = tl_sample_instant;
+                    } else if !self.playing {
                         if prev_playing {
                             self.paused_at = Some(tl_sample_instant);
                             // On fresh Pause: if QQ Music hasn't refreshed Position yet, freeze at predicted
@@ -996,14 +1115,14 @@ mod win_impl {
                             } else {
                                 tl_norm_pos_ms
                             };
-                            if (next_pos - predicted_before).abs() > 800 {
+                            if (next_pos - predicted_before).abs() > 1_100 {
                                 seek_or_loop_jump = true;
                             }
                             self.anchor_pos_ms = next_pos;
                             self.anchor_instant = tl_sample_instant;
                         } else if tl_updated_changed && (0..2_000).contains(&age_ms) {
                             let next_pos = tl_norm_pos_ms + media_age_ms;
-                            if (next_pos - predicted_before).abs() > 800 {
+                            if (next_pos - predicted_before).abs() > 1_100 {
                                 seek_or_loop_jump = true;
                             }
                             self.anchor_pos_ms = next_pos;
@@ -1029,6 +1148,7 @@ mod win_impl {
             let has_pending_cover_check =
                 (self.cached_cover_id.is_none() && now < self.cover_retry_until)
                     || now < self.cover_settle_until
+                    || self.client_seek.is_some()
                     || !self.timeline_confirmed;
 
             SmtcStep {
@@ -1036,7 +1156,7 @@ mod win_impl {
                     connected: true,
                     is_playing: self.playing,
                     from_smtc: true,
-                    can_seek: self.can_seek,
+                    can_seek: self.end_ms > 0,
                     playback_rate: self.playback_rate,
                     details: self.details.clone(),
                     title: self.cached_title.clone(),
@@ -1099,6 +1219,7 @@ mod win_impl {
                 _ => false,
             };
             if ok {
+                self.client_seek = None;
                 self.dirty
                     .fetch_or(DIRTY_PLAYBACK | DIRTY_TIMELINE | DIRTY_MEDIA, Ordering::Release);
             }
@@ -1106,7 +1227,7 @@ mod win_impl {
         }
 
         pub fn seek_ms(&mut self, position_ms: i64, expected_generation: Option<u64>) -> bool {
-            if !self.can_seek {
+            if !self.connected || self.end_ms <= 0 {
                 return false;
             }
             if let Some(exp) = expected_generation {
@@ -1117,7 +1238,24 @@ mod win_impl {
             let Some(session) = &self.session else {
                 return false;
             };
-            let raw_target = self.start_ms.saturating_add(position_ms.max(0));
+            let native = session.GetPlaybackInfo().and_then(|info| info.Controls())
+                .and_then(|controls| controls.IsPlaybackPositionEnabled()).unwrap_or(false);
+            if !native {
+                let (sec, restore_pause) = client_seek_target(position_ms, self.end_ms, self.playing);
+                if crate::catalog::seek_client(sec).is_err() {
+                    return false;
+                }
+                self.anchor_pos_ms = i64::from(sec) * 1000;
+                self.anchor_instant = Instant::now();
+                self.client_seek = Some(ClientSeek {
+                    sent: self.anchor_instant,
+                    restore_pause,
+                    pause_sent: None,
+                });
+                self.dirty.fetch_or(DIRTY_TIMELINE, Ordering::Release);
+                return true;
+            }
+            let raw_target = self.start_ms.saturating_add(position_ms.clamp(0, self.end_ms));
             let clamped_raw = if self.max_seek_ms > self.min_seek_ms {
                 raw_target.clamp(self.min_seek_ms, self.max_seek_ms)
             } else {
@@ -1130,6 +1268,7 @@ mod win_impl {
                 .and_then(|op| op.get().ok())
                 .unwrap_or(false);
             if ok {
+                self.client_seek = None;
                 self.anchor_pos_ms = (clamped_raw - self.start_ms).max(0);
                 self.anchor_instant = Instant::now();
                 self.dirty.fetch_or(DIRTY_TIMELINE, Ordering::Release);
@@ -1187,6 +1326,31 @@ pub use win_impl::SmtcTracker;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jpeg_sof_and_png_ihdr_dimensions() {
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x03\x20\0\0\x01\xf4";
+        assert_eq!(image_dimensions(png), Some((800, 500)));
+        let jpeg = b"\xff\xd8\xff\xe0\0\x04ab\xff\xff\xc2\0\x0b\x08\0\x96\x02\x58\x01\x01\x11\0";
+        assert_eq!(image_dimensions(jpeg), Some((600, 150)));
+        for data in [png.as_slice(), jpeg.as_slice()] {
+            for n in 0..data.len() {
+                assert_eq!(image_dimensions(&data[..n]), None);
+            }
+        }
+        assert_eq!(image_dimensions(b"\xff\xd8\xff\xe0\0\x01"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn seekto_clamps_seconds_and_preserves_pause_intent() {
+        use super::win_impl::client_seek_target;
+        assert_eq!(client_seek_target(0, 180_500, true), (0, false));
+        assert_eq!(client_seek_target(-1, 180_500, false), (0, true));
+        assert_eq!(client_seek_target(12_999, 180_500, false), (12, true));
+        assert_eq!(client_seek_target(i64::MAX, 180_500, true), (180, false));
+        assert_eq!(client_seek_target(999, 500, false), (0, true));
+    }
 
     #[test]
     fn sanitizes_multi_value_windows_smtc_mime_and_sniffs_magic() {

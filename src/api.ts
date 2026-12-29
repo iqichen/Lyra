@@ -6,6 +6,7 @@ import type {
   AudioDeviceInfo,
   AudioTelemetry,
   BootstrapPayload,
+  CatalogSong,
   FontOption,
   MediaSnapshot,
   PlaybackState,
@@ -36,6 +37,7 @@ export const api = {
     return data
   },
   getMediaSnapshot: () => invoke<MediaSnapshot>('get_media_snapshot'),
+  getTopSongs: () => invoke<CatalogSong[]>('get_top_songs'),
   searchSongs: (keyword: string, page: number) => invoke<SongPage>('search_songs', { keyword, page }),
   requestSong: (id: number) => invoke<void>('request_song', { id }),
   enterKtvMode: () => invoke<AudioTelemetry>('enter_ktv_mode'),

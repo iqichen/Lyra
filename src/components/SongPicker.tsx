@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Search } from 'lucide-react'
 import { isTauri } from '@tauri-apps/api/core'
 import { api, formatTime } from '../api'
@@ -21,13 +21,38 @@ export function SongPicker({ playback, notify, focusNonce, open, onOpen, close }
   const [result, setResult] = useState<SongPage | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [topSongs, setTopSongs] = useState<CatalogSong[] | null>(null)
+  const [topLoading, setTopLoading] = useState(false)
+  const [topError, setTopError] = useState('')
   const [pending, setPending] = useState<CatalogSong | null>(null)
   const [sent, setSent] = useState(false)
   const field = useRef<HTMLInputElement>(null)
   const serial = useRef(0)
+
+  const loadTopSongs = useCallback(async (force = false) => {
+    if (!isTauri()) return
+    if (!force && (topSongs !== null || topLoading)) return
+    setTopLoading(true)
+    setTopError('')
+    try {
+      const list = await api.getTopSongs()
+      setTopSongs(list.slice(0, 5))
+    } catch (e) {
+      setTopError(String(e))
+    } finally {
+      setTopLoading(false)
+    }
+  }, [topSongs, topLoading])
+
   useEffect(() => {
     if (focusNonce) field.current?.focus()
   }, [focusNonce])
+
+  useEffect(() => {
+    if (open && !term) {
+      void loadTopSongs()
+    }
+  }, [open, term, loadTopSongs])
 
   useEffect(() => {
     if (!sent || !pending || !matchesSong(pending, playback)) return
@@ -57,6 +82,7 @@ export function SongPicker({ playback, notify, focusNonce, open, onOpen, close }
       setLoading(false)
       setResult(null)
       setError('')
+      void loadTopSongs()
       return
     }
     if (!isTauri()) {
@@ -92,7 +118,39 @@ export function SongPicker({ playback, notify, focusNonce, open, onOpen, close }
     }
   }
 
+  const showingTop = !term
   const nav = 'inline-flex items-center gap-1 panel-action disabled:opacity-30'
+
+  const renderSongRow = (song: CatalogSong, rank?: number) => (
+    <button
+      key={song.id}
+      disabled={!!pending}
+      onClick={() => pick(song)}
+      title={[song.title, song.artist, song.album].filter(Boolean).join(' · ')}
+      className="flex items-center gap-2.5 w-full rounded-xl text-left py-2 px-2.5 hover:bg-white/[0.07] focus-visible:bg-white/10"
+    >
+      {rank != null && (
+        <span
+          className={
+            'w-4 shrink-0 text-center font-mono text-[11px] tabular-nums ' +
+            (rank <= 3 ? 'text-amber-300/85 font-semibold' : 'text-white/35')
+          }
+        >
+          {rank}
+        </span>
+      )}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13px] font-medium text-white/90">{song.title}</span>
+        <span className="block truncate text-[11px] text-white/55 mt-0.5">
+          {[song.artist, song.album].filter(Boolean).join(' · ')}
+        </span>
+      </span>
+      <span className="text-[11px] text-white/45 tabular-nums shrink-0">
+        {pending?.id === song.id ? '确认中' : song.durationMs ? formatTime(song.durationMs) : '—'}
+      </span>
+    </button>
+  )
+
   return (
     <div data-panel className="relative h-9 w-[176px] min-[860px]:w-[240px] min-[1280px]:w-[280px] min-w-0">
       <div
@@ -121,7 +179,23 @@ export function SongPicker({ playback, notify, focusNonce, open, onOpen, close }
             aria-label="搜索歌曲或歌手"
             value={input}
             maxLength={80}
-            onChange={(e) => setInput(e.target.value)}
+            onFocus={() => {
+              if (!open) onOpen()
+            }}
+            onClick={() => {
+              if (!open) onOpen()
+            }}
+            onChange={(e) => {
+              const next = e.target.value
+              setInput(next)
+              if (!next.trim() && term) {
+                serial.current++
+                setTerm('')
+                setLoading(false)
+                setResult(null)
+                setError('')
+              }
+            }}
             placeholder="搜索点歌…"
             className="min-w-0 flex-1 bg-transparent outline-none text-xs min-[1280px]:text-[13px] text-white/90 placeholder:text-white/40"
           />
@@ -129,7 +203,31 @@ export function SongPicker({ playback, notify, focusNonce, open, onOpen, close }
         {open && (
           <>
             <div key={term + page} className="min-h-0 flex-1 overflow-y-auto lyra-scroll p-1.5">
-              {loading ? (
+              {showingTop ? (
+                topLoading && !topSongs ? (
+                  <div role="status" className="py-7 text-xs text-white/60 flex justify-center">
+                    加载热歌榜…
+                  </div>
+                ) : topError && !topSongs ? (
+                  <div className="flex flex-col items-center gap-2.5 px-4 py-6 text-center text-xs leading-relaxed text-white/65">
+                    <p className="max-w-full [overflow-wrap:anywhere]">{topError}</p>
+                    <button className={nav} onClick={() => void loadTopSongs(true)}>
+                      重试
+                    </button>
+                  </div>
+                ) : topSongs?.length ? (
+                  <div>
+                    <div className="px-2.5 pt-1 pb-1.5 text-[11px] tracking-wider text-white/40">
+                      热歌榜 · Top 5
+                    </div>
+                    {topSongs.map((song, idx) => renderSongRow(song, idx + 1))}
+                  </div>
+                ) : (
+                  <p className="px-3 py-6 text-center text-xs leading-relaxed text-white/55">
+                    输入歌名或歌手，按回车搜索点播
+                  </p>
+                )
+              ) : loading ? (
                 <div role="status" className="py-8 text-xs text-white/65 flex justify-center gap-2">
                   正在搜索…
                 </div>
@@ -142,38 +240,21 @@ export function SongPicker({ playback, notify, focusNonce, open, onOpen, close }
                 </div>
               ) : !result?.songs.length ? (
                 <p className="px-3 py-6 text-center text-xs leading-relaxed text-white/55">
-                  {result
-                    ? '没有找到可点播的歌曲，试试其他关键词'
-                    : '输入歌名或歌手，按回车搜索点播'}
+                  没有找到可点播的歌曲，试试其他关键词
                 </p>
               ) : (
-                result.songs.map((song) => (
-                  <button
-                    key={song.id}
-                    disabled={!!pending}
-                    onClick={() => pick(song)}
-                    title={song.title + ' · ' + song.artist + ' · ' + song.album}
-                    className="flex items-center gap-3 w-full rounded-xl text-left py-2.5 px-3 hover:bg-white/[0.07] focus-visible:bg-white/10"
-                  >
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] font-medium">{song.title}</span>
-                      <span className="block truncate text-[11px] text-white/55 mt-1">
-                        {[song.artist, song.album].filter(Boolean).join(' · ')}
-                      </span>
-                    </span>
-                    <span className="text-xs text-white/50 tabular-nums">
-                      {song.durationMs ? formatTime(song.durationMs) : '—'}
-                    </span>
-                    {pending?.id === song.id && '确认中'}
-                  </button>
-                ))
+                result.songs.map((song) => renderSongRow(song))
               )}
             </div>
             <div className="flex flex-wrap items-center shrink-0 justify-between gap-2 border-t border-white/[0.06] px-3.5 py-2 text-[11px] text-white/45">
               <span role="status">
-                {pending ? '等待 QQ 音乐确认播放…' : result ? '点击歌曲由 QQ 音乐播放' : 'Ctrl+K 点歌 · Esc 收起'}
+                {pending
+                  ? '等待 QQ 音乐确认播放…'
+                  : showingTop
+                    ? '点击热歌点播 · 回车搜索更多'
+                    : '点击歌曲由 QQ 音乐播放'}
               </span>
-              {result && (
+              {!showingTop && result && (
                 <div className="flex items-center gap-1 shrink-0">
                   <button className={nav} disabled={page === 1 || !!pending} onClick={() => search(term, page - 1)}>
                     上页

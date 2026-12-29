@@ -1132,6 +1132,7 @@ pub fn run() {
             media_control,
             media_seek,
             catalog::search_songs,
+            catalog::get_top_songs,
             catalog::request_song,
             list_audio_devices,
             set_speaker_route,
