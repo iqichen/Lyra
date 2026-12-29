@@ -1,46 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Contrast, Lock, Maximize2, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react'
-import { api, clamp01, findActiveLineIndex } from '../api'
-import { PlaybackClock } from '../clock'
+import { api } from '../api'
 import { useLyricFont } from '../fonts'
-import type { AppSettings, FontOption, LyricLine, LyricsPayload, PlaybackState } from '../types'
+import { useActiveLineIndex, useLyricSession } from '../lyricSync'
+import { getLyricColorPreset, type LyricTonePalette, type SurfaceTone } from '../lyricTheme'
+import type { PlaybackState } from '../types'
+import { LyricSweep } from './LyricSweep'
 
-type SurfaceTone = 'dark' | 'light'
-
-interface FloatPalette {
-  c1: string
-  c2: string
-  unsung: string
-  mainFilter: string
-  subColor: string
-  transColor: string
-  subShadow: string
-}
-
-const EMPTY_LINES: LyricLine[] = []
 const MAX_LINE_WIDTH_PX = 740
 const SURFACE_STORAGE_KEY = 'lyra.overlay.surface'
-
-const DARK_PALETTE: FloatPalette = {
-  c1: '#F59E0B',
-  c2: '#FDE68A',
-  unsung: 'rgba(255, 255, 255, 0.92)',
-  mainFilter: 'drop-shadow(0 1px 2px rgba(0, 0, 0, 0.92)) drop-shadow(0 4px 16px rgba(0, 0, 0, 0.72))',
-  subColor: 'rgba(255, 255, 255, 0.76)',
-  transColor: 'rgba(254, 243, 199, 0.86)',
-  subShadow: '0 1px 3px rgba(0, 0, 0, 0.90), 0 3px 12px rgba(0, 0, 0, 0.65)',
-}
-
-const LIGHT_PALETTE: FloatPalette = {
-  c1: '#B45309',
-  c2: '#D97706',
-  unsung: 'rgba(24, 30, 44, 0.90)',
-  mainFilter:
-    'drop-shadow(0 0 6px rgba(255, 255, 255, 0.98)) drop-shadow(0 0 14px rgba(255, 255, 255, 0.92)) drop-shadow(0 1px 2px rgba(255, 255, 255, 0.96))',
-  subColor: 'rgba(30, 41, 59, 0.78)',
-  transColor: 'rgba(146, 64, 14, 0.88)',
-  subShadow: '0 0 6px rgba(255, 255, 255, 0.98), 0 0 12px rgba(255, 255, 255, 0.92)',
-}
 
 function readStoredSurface(): SurfaceTone {
   try {
@@ -60,78 +28,16 @@ function fitFontSize(text: string, baseSize: number, minSize = 18): number {
   return Math.max(minSize, Math.floor(baseSize * (MAX_LINE_WIDTH_PX / estPx)))
 }
 
-/**
- * Isolated 60/120fps word-sweep leaf component.
- * Subscribes directly to PlaybackClock so toolbar/shell NEVER re-render on animation frames.
- */
-const SweptLine = React.memo(function SweptLine({
-  line,
-  clock,
-  offsetMs,
-  baseFontSize,
-  fontFamily,
-  palette,
-}: {
-  line: LyricLine
-  clock: PlaybackClock
-  offsetMs: number
-  baseFontSize: number
-  fontFamily: string
-  palette: FloatPalette
-}) {
-  const [posMs, setPosMs] = useState(() => clock.now() + offsetMs)
-
-  useEffect(() => {
-    return clock.subscribe((raw) => setPosMs(raw + offsetMs))
-  }, [clock, offsetMs])
-
-  const fontSize = fitFontSize(line.text, baseFontSize, 18)
-
+function sameOverlayPlayback(prev: PlaybackState, next: PlaybackState): boolean {
   return (
-    <div
-      className="overlay-line-enter font-medium leading-[1.24] tracking-wide whitespace-pre"
-      style={{ fontSize, fontFamily, filter: palette.mainFilter }}
-    >
-      {line.words.length > 0 ? (
-        line.words.map((w, idx) => {
-          const p = clamp01((posMs - w.startMs) / Math.max(1, w.durationMs))
-          const pct = (p * 100).toFixed(1)
-          const edge = Math.min(100, p * 100 + 4.5).toFixed(1)
-          const lifted = p > 0 && p < 1
-          return (
-            <span
-              key={idx}
-              className="inline-block whitespace-pre px-[0.05em] -mx-[0.05em] transition-transform duration-150 ease-out"
-              style={{
-                transform: lifted ? 'translateY(-1.5px)' : 'translateY(0)',
-                backgroundImage: `linear-gradient(90deg, ${palette.c1} 0%, ${palette.c2} ${pct}%, ${palette.unsung} ${edge}%)`,
-                WebkitBackgroundClip: 'text',
-                backgroundClip: 'text',
-                color: 'transparent',
-              }}
-            >
-              {w.text}
-            </span>
-          )
-        })
-      ) : (
-        <span
-          className="inline-block whitespace-pre px-[0.05em] -mx-[0.05em]"
-          style={{
-            backgroundImage: `linear-gradient(90deg, ${palette.c1} 0%, ${palette.c2} ${(
-              clamp01((posMs - line.startMs) / Math.max(1, line.durationMs)) * 100
-            ).toFixed(1)}%, ${palette.unsung} 100%)`,
-            WebkitBackgroundClip: 'text',
-            backgroundClip: 'text',
-            color: 'transparent',
-          }}
-        >
-          {line.text}
-        </span>
-      )}
-    </div>
+    prev.connected === next.connected &&
+    prev.isPlaying === next.isPlaying &&
+    prev.trackGeneration === next.trackGeneration &&
+    prev.trackKey === next.trackKey &&
+    prev.title === next.title &&
+    prev.artist === next.artist
   )
-})
+}
 
 const SubLine = React.memo(function SubLine({
   text,
@@ -144,7 +50,7 @@ const SubLine = React.memo(function SubLine({
   fontSize: number
   fontFamily: string
   isTranslation: boolean
-  palette: FloatPalette
+  palette: LyricTonePalette
 }) {
   const fitted = fitFontSize(text, fontSize, 12)
   return (
@@ -163,26 +69,11 @@ const SubLine = React.memo(function SubLine({
 })
 
 export function FloatingOverlay() {
-  const [settings, setSettings] = useState<AppSettings | null>(null)
-  const [playback, setPlayback] = useState<PlaybackState | null>(null)
-  const [lyrics, setLyrics] = useState<LyricsPayload | null>(null)
-  const [fonts, setFonts] = useState<FontOption[]>([])
-  const [ktvActive, setKtvActive] = useState(false)
   const [hovered, setHovered] = useState(false)
-  const [activeIdx, setActiveIdx] = useState(-1)
   const [badgeText, setBadgeText] = useState<string | null>(null)
   const [surface, setSurface] = useState<SurfaceTone>(readStoredSurface)
 
-  const clockRef = useRef<PlaybackClock | null>(null)
-  if (!clockRef.current) {
-    clockRef.current = new PlaybackClock()
-  }
-  const clock = clockRef.current
-
   const prevLockRef = useRef<boolean | null>(null)
-  const latestRevRef = useRef(0)
-  const lyricRevRef = useRef(0)
-  const playbackRef = useRef<PlaybackState | null>(null)
   const badgeTimer = useRef<number | null>(null)
 
   const flashBadge = (msg: string) => {
@@ -192,114 +83,26 @@ export function FloatingOverlay() {
   }
 
   useEffect(() => {
-    let mounted = true
-    let unsubs: (() => void)[] = []
-
-    const applyPlayback = (pb: PlaybackState) => {
-      if (pb.revision < latestRevRef.current) return
-      if (pb.revision > latestRevRef.current) latestRevRef.current = pb.revision
-      playbackRef.current = pb
-      clock.ingest(pb)
-      setPlayback((prev) =>
-        prev &&
-        prev.connected === pb.connected &&
-        prev.isPlaying === pb.isPlaying &&
-        prev.trackGeneration === pb.trackGeneration &&
-        prev.trackKey === pb.trackKey &&
-        prev.title === pb.title &&
-        prev.artist === pb.artist
-          ? prev
-          : pb,
-      )
-    }
-
-    ;(async () => {
-      try {
-        const registered = await Promise.all([
-          api.onPlayback((pb) => {
-            if (mounted) applyPlayback(pb)
-          }),
-          api.onLyrics((snap) => {
-            if (!mounted || snap.playback.revision < lyricRevRef.current) return
-            const pb = playbackRef.current
-            if (!pb || snap.playback.revision > pb.revision) {
-              if (
-                !pb ||
-                pb.trackGeneration !== snap.playback.trackGeneration ||
-                pb.trackKey !== snap.playback.trackKey
-              ) {
-                applyPlayback(snap.playback)
-              }
-            }
-            if (
-              snap.playback.trackGeneration !== playbackRef.current?.trackGeneration ||
-              snap.playback.trackKey !== playbackRef.current.trackKey
-            ) {
-              return
-            }
-            lyricRevRef.current = snap.playback.revision
-            setLyrics(snap.lyrics)
-          }),
-          api.onFonts((f) => mounted && setFonts(f)),
-          api.onMode((active) => {
-            if (!mounted) return
-            setKtvActive(active)
-            if (!active) {
-              api
-                .getMediaSnapshot()
-                .then((snap) => {
-                  if (
-                    !mounted ||
-                    snap.playback.revision < Math.max(latestRevRef.current, lyricRevRef.current)
-                  ) {
-                    return
-                  }
-                  lyricRevRef.current = snap.playback.revision
-                  applyPlayback(snap.playback)
-                  setLyrics(snap.lyrics)
-                })
-                .catch(() => {})
-            }
-          }),
-          api.onSettings((s) => {
-            if (!mounted) return
-            if (prevLockRef.current !== null && prevLockRef.current !== s.clickThrough) {
-              flashBadge(s.clickThrough ? '已锁定穿透 · 中键解锁' : '已解锁 · 可拖动')
-              if (s.clickThrough) setHovered(false)
-            }
-            prevLockRef.current = s.clickThrough
-            setSettings(s)
-          }),
-        ])
-        if (!mounted) {
-          registered.forEach((fn) => fn())
-          return
-        }
-        unsubs = registered
-
-        const b = await api.getBootstrap()
-        if (!mounted) return
-        prevLockRef.current = b.settings.clickThrough
-        setSettings(b.settings)
-        setFonts(b.fonts)
-        setKtvActive(b.ktvActive)
-        if (b.playback.revision >= Math.max(latestRevRef.current, lyricRevRef.current)) {
-          lyricRevRef.current = b.playback.revision
-          applyPlayback(b.playback)
-          setLyrics(b.lyrics)
-        }
-      } catch {
-        // Ignore teardown race
-      }
-    })()
-
     return () => {
-      mounted = false
       if (badgeTimer.current) window.clearTimeout(badgeTimer.current)
-      clock.destroy()
-      unsubs.forEach((fn) => fn())
     }
-  }, [clock])
+  }, [])
+
+  const { settings, playback, lines, fonts, ktvActive, clock } = useLyricSession({
+    api,
+    resyncWhenKtvActive: false,
+    samePlayback: sameOverlayPlayback,
+    onBootstrap: (b) => {
+      prevLockRef.current = b.settings.clickThrough
+    },
+    onSettingsUpdate: (s) => {
+      if (prevLockRef.current !== null && prevLockRef.current !== s.clickThrough) {
+        flashBadge(s.clickThrough ? '已锁定穿透 · 中键解锁' : '已解锁 · 可拖动')
+        if (s.clickThrough) setHovered(false)
+      }
+      prevLockRef.current = s.clickThrough
+    },
+  })
 
   const overlayVisible = !ktvActive && !(settings?.overlayHidden ?? false)
   useEffect(() => {
@@ -307,26 +110,7 @@ export function FloatingOverlay() {
   }, [clock, overlayVisible])
 
   const offsetMs = settings?.offsetMs ?? 0
-  const matchedLyrics =
-    lyrics &&
-    playback &&
-    lyrics.trackGeneration === playback.trackGeneration &&
-    lyrics.trackKey === playback.trackKey
-      ? lyrics
-      : null
-  const lines = matchedLyrics?.lines ?? EMPTY_LINES
-
-  useEffect(() => {
-    if (lines.length === 0) {
-      setActiveIdx(-1)
-      return
-    }
-    return clock.subscribe((raw) => {
-      const next = findActiveLineIndex(lines, raw + offsetMs)
-      setActiveIdx((prev) => (prev === next ? prev : next))
-    })
-  }, [clock, lines, offsetMs])
-
+  const activeIdx = useActiveLineIndex(clock, lines, offsetMs)
   const { fontFamily } = useLyricFont(fonts, settings?.lyricFont, overlayVisible)
 
   const currentLine = activeIdx >= 0 ? lines[activeIdx] : null
@@ -338,7 +122,8 @@ export function FloatingOverlay() {
 
   const baseFontSize = Math.min(44, Math.max(22, settings?.fontSize ?? 32))
   const subFontSize = Math.max(13, Math.round(baseFontSize * 0.46))
-  const palette = surface === 'light' ? LIGHT_PALETTE : DARK_PALETTE
+  const colorPreset = getLyricColorPreset(settings?.lyricColor)
+  const palette = surface === 'light' ? colorPreset.light : colorPreset.dark
 
   const nudgeFontSize = async (deltaPx: number) => {
     const updated = await api.adjustFontSize(deltaPx)
@@ -462,7 +247,7 @@ export function FloatingOverlay() {
           </button>
         </div>
 
-        {/* Pure Ambient Float (Scheme 1): borderless at rest, delicate drag halo on hover */}
+        {/* Pure Ambient Float: borderless at rest, delicate drag halo on hover */}
         <div
           data-tauri-drag-region
           className={`relative rounded-2xl px-7 py-2.5 text-center cursor-grab active:cursor-grabbing border transition-[background-color,border-color,box-shadow] duration-200 ${
@@ -475,14 +260,19 @@ export function FloatingOverlay() {
         >
           <div className="relative flex flex-col items-center pointer-events-none">
             {currentLine ? (
-              <SweptLine
+              <LyricSweep
                 key={currentLine.startMs}
                 line={currentLine}
                 clock={clock}
                 offsetMs={offsetMs}
-                baseFontSize={baseFontSize}
-                fontFamily={fontFamily}
                 palette={palette}
+                liftPx={1.5}
+                className="overlay-line-enter font-medium leading-[1.24] tracking-wide whitespace-pre"
+                style={{
+                  fontSize: fitFontSize(currentLine.text, baseFontSize, 18),
+                  fontFamily,
+                  filter: palette.mainFilter,
+                }}
               />
             ) : (
               <div

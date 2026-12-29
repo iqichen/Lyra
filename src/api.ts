@@ -45,6 +45,7 @@ export const api = {
   resetOffsetMs: () => invoke<AppSettings>('reset_offset_ms'),
   adjustFontSize: (delta: number) => invoke<AppSettings>('adjust_font_size', { delta }),
   setLyricFont: (font: string) => invoke<AppSettings>('set_lyric_font', { font }),
+  setLyricColor: (color: string) => invoke<AppSettings>('set_lyric_color', { color }),
   refreshFonts: () => invoke<FontOption[]>('refresh_fonts'),
   openFontsDir: () => invoke<void>('open_fonts_dir'),
   mediaControl: (action: 'play_pause' | 'next' | 'prev') =>

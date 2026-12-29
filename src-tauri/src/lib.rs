@@ -527,6 +527,19 @@ fn set_lyric_font(app: AppHandle, state: State<'_, Arc<AppState>>, font: String)
 }
 
 #[tauri::command]
+fn set_lyric_color(app: AppHandle, state: State<'_, Arc<AppState>>, color: String) -> AppSettings {
+    let resolved = models::normalize_lyric_color(&color);
+    let updated = {
+        let mut s = state.settings.lock().unwrap();
+        s.lyric_color = resolved;
+        save_settings(&s);
+        s.clone()
+    };
+    emit_settings(&app, &updated);
+    updated
+}
+
+#[tauri::command]
 fn refresh_fonts(app: AppHandle, state: State<'_, Arc<AppState>>) -> Vec<FontOption> {
     refresh_fonts_impl(&app, &state)
 }
@@ -1457,6 +1470,7 @@ pub fn run() {
             reset_offset_ms,
             adjust_font_size,
             set_lyric_font,
+            set_lyric_color,
             refresh_fonts,
             open_fonts_dir,
             open_recordings_dir,

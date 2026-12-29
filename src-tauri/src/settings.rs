@@ -40,6 +40,7 @@ fn read_settings(path: &std::path::Path) -> AppSettings {
             }
             parsed.master_volume = parsed.master_volume.min(100);
             parsed.font_size = parsed.font_size.clamp(22, 44);
+            parsed.lyric_color = crate::models::normalize_lyric_color(&parsed.lyric_color);
             // Zero is an intentional mute. Preserve it across restarts.
             for (value, maximum) in [
                 (&mut parsed.vocal.monitor_volume, 1.0),
@@ -174,8 +175,15 @@ mod tests {
         s = read_settings(&path);
         assert!(s.overlay_hidden);
         assert!(s.exclusive_mode && s.bilingual);
+        assert_eq!(s.lyric_color, "amber");
         assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume, s.vocal.gain_db), (0.5, 0.5, 11.));
         assert_eq!(s.master_volume, 50);
+        s.lyric_color = "sky".into();
+        write_to(&dir, &s);
+        assert_eq!(read_settings(&path).lyric_color, "sky");
+        s.lyric_color = "invalid".into();
+        write_to(&dir, &s);
+        assert_eq!(read_settings(&path).lyric_color, "amber");
         for (master, voice, bgm) in [(76, 0.63, 0.37), (0, 0., 1.2), (100, 1., 0.), (120, 0., 0.)] {
             s.master_volume = master;
             s.vocal.monitor_volume = voice;

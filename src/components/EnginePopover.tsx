@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, FolderOpen, RefreshCw, Volume2 } from 'lucide-react'
+import { getLyricColorPreset, LYRIC_COLOR_PRESETS } from '../lyricTheme'
 import type { Stage } from './useStage'
 
 type SelectProps = {
@@ -199,6 +200,37 @@ export function EnginePopover({ stage }: { stage: Stage }) {
             options={fonts.length ? fonts : [{ id: '', label: 'fonts/ · 系统默认' }]}
             onChange={(id) => api.setLyricFont(id).catch(report)}
           />
+          <div className="grid grid-cols-[62px_minmax(0,1fr)] items-center gap-2.5">
+            <span className="text-xs text-white/60">字色</span>
+            <div className="flex items-center justify-between gap-2 h-9 rounded-xl bg-white/[0.045] border border-white/[0.08] px-3">
+              <div className="flex items-center gap-2">
+                {LYRIC_COLOR_PRESETS.map((preset) => {
+                  const active = getLyricColorPreset(s.lyricColor).id === preset.id
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={preset.label}
+                      aria-label={`歌词字色 ${preset.label}`}
+                      aria-pressed={active}
+                      onClick={() => api.setLyricColor(preset.id).catch(report)}
+                      className={`w-5 h-5 rounded-full transition-transform duration-150 ${
+                        active
+                          ? 'scale-110 ring-2 ring-white/90 ring-offset-2 ring-offset-[#121521]'
+                          : 'opacity-75 hover:opacity-100 hover:scale-110'
+                      }`}
+                      style={{
+                        backgroundImage: `linear-gradient(135deg, ${preset.swatch[0]} 0%, ${preset.swatch[1]} 100%)`,
+                      }}
+                    />
+                  )
+                })}
+              </div>
+              <span className="text-[11px] text-white/55 shrink-0">
+                {getLyricColorPreset(s.lyricColor).label}
+              </span>
+            </div>
+          </div>
           <div className="grid grid-cols-2 gap-2 pt-1">
             <button className={folder} onClick={() => api.openFontsDir().catch(report)}><FolderOpen size={13} />字体目录</button>
             <button className={folder} onClick={() => api.openRecordingsDir().catch(report)}><FolderOpen size={13} />录音目录</button>

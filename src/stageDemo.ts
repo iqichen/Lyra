@@ -107,6 +107,7 @@ export function createStageDemo(native: Api) {
     offsetMs: 0,
     bilingual: true,
     lyricFont: '',
+    lyricColor: 'amber',
     vocalPreset: 'close',
     vocal: {
       ...tone('close'),
@@ -300,6 +301,7 @@ export function createStageDemo(native: Api) {
     },
     adjustOffsetMs: async (delta) => update({ offsetMs: settings.offsetMs + delta }),
     resetOffsetMs: async () => update({ offsetMs: 0 }),
+    setLyricColor: async (lyricColor) => update({ lyricColor }),
     setRecording: async (recording) => {
       recordStart = Date.now()
       audio({ recording })

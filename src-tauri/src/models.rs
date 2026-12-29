@@ -152,6 +152,20 @@ fn default_lyric_font() -> String {
     String::new()
 }
 
+pub const LYRIC_COLORS: &[&str] = &["amber", "moon", "sky", "sakura", "mint", "violet"];
+
+pub fn normalize_lyric_color(id: &str) -> String {
+    if LYRIC_COLORS.contains(&id) {
+        id.to_string()
+    } else {
+        "amber".to_string()
+    }
+}
+
+fn default_lyric_color() -> String {
+    "amber".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -166,6 +180,8 @@ pub struct AppSettings {
     pub bilingual: bool,
     #[serde(default = "default_lyric_font")]
     pub lyric_font: String,
+    #[serde(default = "default_lyric_color")]
+    pub lyric_color: String,
     pub input_device: Option<String>,
     pub output_device: Option<String>,
     #[serde(default)]
@@ -194,6 +210,7 @@ impl Default for AppSettings {
             overlay_hidden: true,
             bilingual: true,
             lyric_font: default_lyric_font(),
+            lyric_color: default_lyric_color(),
             input_device: None,
             output_device: None,
             exclusive_mode: true,

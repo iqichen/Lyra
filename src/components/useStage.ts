@@ -2,23 +2,35 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isTauri } from '@tauri-apps/api/core'
 import { createStageDemo } from '../stageDemo'
 import { api as nativeApi, clamp01 } from '../api'
-import { PlaybackClock } from '../clock'
 import { LatencyDisplay } from '../latency'
 import { useCoverAsset } from '../cover'
 import { useLyricFont } from '../fonts'
+import { useLyricSession } from '../lyricSync'
 import type {
   AppSettings,
   AudioDeviceInfo,
   AudioTelemetry,
-  FontOption,
-  LyricLine,
-  LyricsPayload,
   PlaybackState,
   VocalParams,
   VocalPreset,
 } from '../types'
 
-const EMPTY_LINES: LyricLine[] = []
+function sameStagePlayback(prev: PlaybackState, next: PlaybackState): boolean {
+  return (
+    prev.connected === next.connected &&
+    prev.isPlaying === next.isPlaying &&
+    prev.canSeek === next.canSeek &&
+    prev.trackGeneration === next.trackGeneration &&
+    prev.trackKey === next.trackKey &&
+    prev.title === next.title &&
+    prev.artist === next.artist &&
+    prev.album === next.album &&
+    prev.durationMs === next.durationMs &&
+    prev.playbackRate === next.playbackRate &&
+    JSON.stringify(prev.details) === JSON.stringify(next.details) &&
+    prev.coverId === next.coverId
+  )
+}
 
 const preview =
   import.meta.env.DEV && !isTauri() && new URLSearchParams(window.location.search).get('demo') === '1'
@@ -32,14 +44,10 @@ export function startPreviewCheck() {
 
 export type Stage = ReturnType<typeof useStage>
 export function useStage() {
-  const [settings, setSettings] = useState<AppSettings | null>(null)
-  const [playback, setPlayback] = useState<PlaybackState | null>(null)
-  const [lyrics, setLyrics] = useState<LyricsPayload | null>(null)
   const [presets, setPresets] = useState<VocalPreset[]>([])
   const [group, setGroup] = useState('近唱')
   const groups = useMemo(() => [...new Set(presets.map((p) => p.group))], [presets])
   const [savedMix, setSavedMix] = useState<Pick<AppSettings, 'vocal' | 'vocalPreset'> | null>(null)
-  const [fonts, setFonts] = useState<FontOption[]>([])
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([])
   const [telemetry, setTelemetry] = useState<AudioTelemetry | null>(null)
   const [speakerChoice, setChoice] = useState(() => {
@@ -60,19 +68,8 @@ export function useStage() {
   const [switching, setSwitching] = useState(false)
   const [latencyDisplay] = useState(() => new LatencyDisplay())
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
-  const [ktvActive, setKtvActive] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
-
-  const clockRef = useRef<PlaybackClock | null>(null)
-  if (!clockRef.current) {
-    clockRef.current = new PlaybackClock()
-  }
-  const clock = clockRef.current
-
-  const latestRevRef = useRef(0)
-  const lyricRevRef = useRef(0)
-  const playbackRef = useRef<PlaybackState | null>(null)
   const toastTimer = useRef<number | null>(null)
 
   const showToast = useCallback((msg: string) => {
@@ -81,126 +78,58 @@ export function useStage() {
     toastTimer.current = window.setTimeout(() => setToast(null), 4000)
   }, [])
 
-  const applyPlayback = useCallback(
-    (pb: PlaybackState) => {
-      if (pb.revision < latestRevRef.current) return
-      if (pb.revision > latestRevRef.current) latestRevRef.current = pb.revision
-      playbackRef.current = pb
-      clock.ingest(pb)
-      setPlayback((prev) =>
-        prev &&
-        prev.connected === pb.connected &&
-        prev.isPlaying === pb.isPlaying &&
-        prev.canSeek === pb.canSeek &&
-        prev.trackGeneration === pb.trackGeneration &&
-        prev.trackKey === pb.trackKey &&
-        prev.title === pb.title &&
-        prev.artist === pb.artist &&
-        prev.album === pb.album &&
-        prev.durationMs === pb.durationMs &&
-        prev.playbackRate === pb.playbackRate &&
-        JSON.stringify(prev.details) === JSON.stringify(pb.details) &&
-        prev.coverId === pb.coverId
-          ? prev
-          : pb,
-      )
+  const enabled = isTauri() || Boolean(preview)
+
+  const {
+    settings,
+    setSettings,
+    playback,
+    playbackRef,
+    matchedLyrics,
+    lines,
+    fonts,
+    setFonts,
+    ktvActive,
+    clock,
+  } = useLyricSession({
+    api,
+    enabled,
+    resyncWhenKtvActive: true,
+    samePlayback: sameStagePlayback,
+    onBootstrap: (b) => {
+      setPresets(b.presets)
+      setGroup(b.presets.find((p) => p.id === b.settings.vocalPreset)?.group ?? b.presets[0]?.group ?? '')
+      setDevices(b.devices)
+      setTelemetry(b.telemetry)
     },
-    [clock],
-  )
+    onModeChange: (active) => {
+      if (!active) {
+        setTelemetry(null)
+      } else {
+        api
+          .listAudioDevices()
+          .then((d) => setDevices(d))
+          .catch(() => {})
+      }
+    },
+  })
 
   useEffect(() => {
+    if (!enabled) return
     let mounted = true
-    let unsubs: (() => void)[] = []
-
-    if (!isTauri() && !preview) return () => clock.destroy()
-    // Register listeners FIRST, then fetch atomic bootstrap so zero events are ever lost or overwritten!
-    ;(async () => {
-      try {
-        const registered = await Promise.all([
-          api.onPlayback((pb) => {
-            if (mounted) applyPlayback(pb)
-          }),
-          api.onLyrics((snap) => {
-            if (!mounted || snap.playback.revision < lyricRevRef.current) return
-            const pb = playbackRef.current
-            if (!pb || snap.playback.revision > pb.revision) {
-              // A lyrics event can beat its playback event. Never re-anchor
-              // the clock for lyrics alone on the already active track.
-              if (
-                !pb ||
-                pb.trackGeneration !== snap.playback.trackGeneration ||
-                pb.trackKey !== snap.playback.trackKey
-              )
-                applyPlayback(snap.playback)
-            }
-            if (
-              snap.playback.trackGeneration !== playbackRef.current?.trackGeneration ||
-              snap.playback.trackKey !== playbackRef.current.trackKey
-            )
-              return
-            lyricRevRef.current = snap.playback.revision
-            setLyrics(snap.lyrics)
-          }),
-          api.onFonts((f) => mounted && setFonts(f)),
-          api.onSettings((s) => mounted && setSettings(s)),
-          api.onAudioTelemetry((t) => mounted && setTelemetry(t)),
-          api.onMode((active) => {
-            if (!mounted) return
-            setKtvActive(active)
-            if (!active) setTelemetry(null)
-            if (active) {
-              // Lightweight atomic snapshot sync on window re-show (never stale lyrics/cover!)
-              api
-                .getMediaSnapshot()
-                .then((snap) => {
-                  if (
-                    !mounted ||
-                    snap.playback.revision < Math.max(latestRevRef.current, lyricRevRef.current)
-                  )
-                    return
-                  lyricRevRef.current = snap.playback.revision
-                  applyPlayback(snap.playback)
-                  setLyrics(snap.lyrics)
-                })
-                .catch(() => {})
-              api
-                .listAudioDevices()
-                .then((d) => mounted && setDevices(d))
-                .catch(() => {})
-            }
-          }),
-        ])
-        if (!mounted) {
-          registered.forEach((fn) => fn())
-          return
-        }
-        unsubs = registered
-
-        const b = await api.getBootstrap()
-        if (!mounted) return
-        setPresets(b.presets)
-        setGroup(b.presets.find((p) => p.id === b.settings.vocalPreset)?.group ?? b.presets[0]?.group ?? '')
-        setSettings(b.settings)
-        setFonts(b.fonts)
-        setDevices(b.devices)
-        setTelemetry(b.telemetry)
-        setKtvActive(b.ktvActive)
-        if (b.playback.revision >= Math.max(latestRevRef.current, lyricRevRef.current)) {
-          lyricRevRef.current = b.playback.revision
-          applyPlayback(b.playback)
-          setLyrics(b.lyrics)
-        }
-      } catch {
-        // Ignore startup race on window teardown
-      }
-    })()
-
+    let unsub: (() => void) | null = null
+    api
+      .onAudioTelemetry((t) => mounted && setTelemetry(t))
+      .then((fn) => {
+        if (mounted) unsub = fn
+        else fn()
+      })
+      .catch(() => {})
     return () => {
       mounted = false
-      clock.destroy()
-      unsubs.forEach((fn) => fn())
+      unsub?.()
     }
-  }, [clock, applyPlayback])
+  }, [enabled])
 
   // Pause the playback clock while the stage is hidden.
   useEffect(() => {
@@ -208,15 +137,6 @@ export function useStage() {
   }, [clock, ktvActive])
 
   const offsetMs = settings?.offsetMs ?? 0
-  // Strict track ownership guard: NEVER display previous track's lyrics!
-  const matchedLyrics =
-    lyrics &&
-    playback &&
-    lyrics.trackGeneration === playback.trackGeneration &&
-    lyrics.trackKey === playback.trackKey
-      ? lyrics
-      : null
-  const lines = matchedLyrics?.lines ?? EMPTY_LINES
 
   const { fontFamily } = useLyricFont(fonts, settings?.lyricFont, ktvActive)
   const coverUrl = useCoverAsset(playback?.coverId, ktvActive)

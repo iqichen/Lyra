@@ -138,6 +138,8 @@ export function KtvStage() {
         offsetMs={offsetMs}
         bilingual={!!settings?.bilingual}
         fontFamily={stage.fontFamily}
+        lyricColor={settings?.lyricColor}
+        canSeek={!!playback?.canSeek}
         ktvActive={stage.ktvActive}
         handleLyricSeek={stage.handleLyricSeek}
         openPicker={() => setFocusNonce(n => n + 1)}
