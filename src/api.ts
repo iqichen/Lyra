@@ -7,10 +7,11 @@ import type {
   AudioTelemetry,
   BootstrapPayload,
   FontOption,
-  LyricsPayload,
   MediaSnapshot,
   PlaybackState,
+  SongPage,
   VocalParams,
+  VoiceTuning,
 } from './types'
 
 export function fontAssetUrl(font: FontOption): string {
@@ -21,11 +22,24 @@ export function coverAssetUrl(coverId: string | null | undefined): string | null
   return coverId ? convertFileSrc(coverId, 'lyracover') : null
 }
 
+// FloatingOverlay treats an active stage as a reason to suspend its lyric clock.
+function windowMode(active: boolean) {
+  return active && getCurrentWindow().label !== 'overlay'
+}
+
 export const api = {
-  getBootstrap: () => invoke<BootstrapPayload>('get_bootstrap'),
+  toggleStageFullscreen: () => invoke<boolean>('toggle_stage_fullscreen'),
+  isStageFullscreen: () => invoke<boolean>('is_stage_fullscreen'),
+  getBootstrap: async () => {
+    const data = await invoke<BootstrapPayload>('get_bootstrap')
+    data.ktvActive = windowMode(data.ktvActive)
+    return data
+  },
   getMediaSnapshot: () => invoke<MediaSnapshot>('get_media_snapshot'),
+  searchSongs: (keyword: string, page: number) => invoke<SongPage>('search_songs', { keyword, page }),
+  requestSong: (id: number) => invoke<void>('request_song', { id }),
   enterKtvMode: () => invoke<AudioTelemetry>('enter_ktv_mode'),
-  exitKtvMode: () => invoke<void>('exit_ktv_mode'),
+  exitKtvMode: () => getCurrentWindow().close(),
   setClickThrough: (locked: boolean) => invoke<void>('set_click_through', { locked }),
   setOverlayHidden: (hidden: boolean) => invoke<void>('set_overlay_hidden', { hidden }),
   saveOverlayPosition: (x: number, y: number) => invoke<void>('save_overlay_position', { x, y }),
@@ -44,6 +58,8 @@ export const api = {
   mediaSeek: (positionMs: number, trackGeneration?: number) =>
     invoke<boolean>('media_seek', { positionMs, trackGeneration: trackGeneration ?? null }),
   listAudioDevices: () => invoke<AudioDeviceInfo[]>('list_audio_devices'),
+  setSpeakerRoute: (output: string | null) => invoke<AudioTelemetry>('set_speaker_route', { output }),
+  setSpeakerVolume: (percent: number) => invoke<void>('set_speaker_volume', { percent }),
   setAudioDevices: (inputDevice: string | null, outputDevice: string | null) =>
     invoke<AudioTelemetry>('set_audio_devices', { inputDevice, outputDevice }),
   setExclusiveConfig: (exclusiveMode: boolean, bgmDevice: string | null) =>
@@ -53,11 +69,14 @@ export const api = {
   applyVocalPreset: (preset: string) => invoke<AppSettings>('apply_vocal_preset', { preset }),
   setMonitorEnabled: (enabled: boolean) => invoke<AudioTelemetry>('set_monitor_enabled', { enabled }),
   playTestTone: () => invoke<void>('play_test_tone'),
+  applyVoiceCheck: (tuning: VoiceTuning | null) => invoke<AppSettings>('apply_voice_check', { tuning }),
+  setRecording: (enabled: boolean) => invoke<string>('set_recording', { enabled }),
+  openRecordingsDir: () => invoke<void>('open_recordings_dir'),
 
   onPlayback: (cb: (p: PlaybackState) => void): Promise<UnlistenFn> =>
     listen<PlaybackState>('lyra://playback', (e) => cb(e.payload)),
-  onLyrics: (cb: (l: LyricsPayload | null) => void): Promise<UnlistenFn> =>
-    listen<LyricsPayload | null>('lyra://lyrics', (e) => cb(e.payload)),
+  onLyrics: (cb: (s: MediaSnapshot) => void): Promise<UnlistenFn> =>
+    listen<MediaSnapshot>('lyra://lyrics', (e) => cb(e.payload)),
   onSettings: (cb: (s: AppSettings) => void): Promise<UnlistenFn> =>
     listen<AppSettings>('lyra://settings', (e) => cb(e.payload)),
   onFonts: (cb: (f: FontOption[]) => void): Promise<UnlistenFn> =>
@@ -65,7 +84,7 @@ export const api = {
   onAudioTelemetry: (cb: (t: AudioTelemetry) => void): Promise<UnlistenFn> =>
     listen<AudioTelemetry>('lyra://audio-telemetry', (e) => cb(e.payload)),
   onMode: (cb: (ktvActive: boolean) => void): Promise<UnlistenFn> =>
-    listen<boolean>('lyra://mode', (e) => cb(e.payload)),
+    listen<boolean>('lyra://mode', (e) => cb(windowMode(e.payload))),
 
   currentWindow: () => getCurrentWindow(),
 }

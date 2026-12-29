@@ -29,7 +29,9 @@ fn unescape_xml_entities(input: &str) -> String {
         if bytes[i] == b'&' {
             // Bound search to 12 bytes to keep entity scanning strictly O(N)
             let max_end = (i + 12).min(bytes.len());
-            if let Some(rel_semi) = input[i..max_end].find(';') {
+            // The byte limit can fall inside a multibyte character. Only slice
+            // UTF-8 at the ASCII delimiter, never at the search window's edge.
+            if let Some(rel_semi) = bytes[i..max_end].iter().position(|&b| b == b';') {
                 let entity = &input[i + 1..i + rel_semi];
                 let replaced = match entity {
                     "lt" => Some('<'),
@@ -117,12 +119,12 @@ fn parse_qrc_words(body: &str, line_start: i64, line_dur: i64) -> Vec<LyricWord>
         };
         let open = cursor + rel_open;
         let max_close = (open + 32).min(body.len());
-        let after_open = &body[open + 1..max_close];
-        let Some(rel_close) = after_open.find(')') else {
+        let Some(rel_close) = body.as_bytes()[open + 1..max_close]
+            .iter().position(|&b| b == b')') else {
             cursor = open + 1;
             continue;
         };
-        let inside = &after_open[..rel_close];
+        let inside = &body[open + 1..open + 1 + rel_close];
         let mut parts = inside.split(',');
         let p0 = parts.next().and_then(|s| s.trim().parse::<i64>().ok());
         let p1 = parts.next().and_then(|s| s.trim().parse::<i64>().ok());
@@ -1299,6 +1301,19 @@ mod tests {
         let q = QueryKeys::build(title, artist, album, dur_ms)?;
         let item = IndexedQrc::from_path(stem.to_string(), PathBuf::new(), SystemTime::UNIX_EPOCH);
         item.score(&q)
+    }
+
+    #[test]
+    fn utf8_search_windows_preserve_multibyte_text() {
+        for n in 0..40 {
+            let pad = "x".repeat(n);
+            let text = format!("{pad}测试漢字あいうえお🙂🙂🙂🙂🙂🙂🙂🙂🙂");
+            let words = parse_qrc_words(&format!("A(0,50){text}(50,70)"), 0, 120);
+            assert_eq!(words[1].text, text);
+            assert_eq!(unescape_xml_entities(&format!("&amp;{text}")), format!("&{text}"));
+            assert_eq!(unescape_xml_entities(&format!("&{text}")), format!("&{text}"));
+            assert!(parse_qrc_words(&format!("({text}"), 0, 120).is_empty());
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@ dist/
 src-tauri/target/
 tools/
 Lyra.exe
+/录音/
 
 # Keep DingTalk JinBuTi bundled in fonts/ so first-run works out of the box;
 # ignore other local user fonts dropped into fonts/.

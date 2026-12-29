@@ -16,17 +16,39 @@ fn settings_path() -> PathBuf {
 }
 
 pub fn load_settings() -> AppSettings {
-    let path = settings_path();
+    read_settings(&settings_path())
+}
+
+fn read_settings(path: &std::path::Path) -> AppSettings {
     if let Ok(content) = fs::read_to_string(&path) {
         if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&content) {
             // Safety: never auto-enable live headphone monitoring on cold start.
             parsed.vocal.monitor_enabled = false;
-            parsed.font_size = parsed.font_size.clamp(24, 60);
-            // Allow legitimate 0.0 (muted BGM); only recover NaN or negative values
-            if !parsed.vocal.bgm_volume.is_finite() || parsed.vocal.bgm_volume < 0.0 {
-                parsed.vocal.bgm_volume = 0.90;
+            // Overlay visibility is session-only, including for legacy settings.
+            parsed.overlay_hidden = true;
+            // Retire legacy names without rewriting anyone's saved sound.
+            match parsed.vocal_preset.as_str() {
+                "warm" => parsed.vocal_preset = crate::models::DEFAULT_PRESET.into(),
+                "dry" => {
+                    parsed.vocal.bypass = true;
+                    parsed.vocal_preset = "custom".into();
+                }
+                "studio" | "hall" | "ktv" => parsed.vocal_preset = "custom".into(),
+                _ => {}
             }
-            parsed.vocal.bgm_volume = parsed.vocal.bgm_volume.clamp(0.0, 1.2);
+            parsed.master_volume = parsed.master_volume.min(100);
+            parsed.font_size = parsed.font_size.clamp(24, 60);
+            // Zero is an intentional mute. Preserve it across restarts.
+            for (value, maximum) in [
+                (&mut parsed.vocal.monitor_volume, 1.0),
+                (&mut parsed.vocal.bgm_volume, 1.2),
+            ] {
+                *value = if value.is_finite() && *value >= 0.0 {
+                    value.min(maximum)
+                } else {
+                    crate::models::default_mix_volume()
+                };
+            }
             return parsed;
         }
     }
@@ -34,8 +56,11 @@ pub fn load_settings() -> AppSettings {
 }
 
 fn write_atomic(settings: &AppSettings) {
-    let dir = data_dir();
-    if fs::create_dir_all(&dir).is_err() {
+    write_to(&data_dir(), settings)
+}
+
+fn write_to(dir: &std::path::Path, settings: &AppSettings) {
+    if fs::create_dir_all(dir).is_err() {
         return;
     }
     let mut clone = settings.clone();
@@ -44,7 +69,7 @@ fn write_atomic(settings: &AppSettings) {
         return;
     };
     let tmp = dir.join("settings.json.tmp");
-    let dst = settings_path();
+    let dst = dir.join("settings.json");
     if fs::write(&tmp, &json).is_ok() {
         if fs::rename(&tmp, &dst).is_err() {
             let _ = fs::write(&dst, &json);
@@ -119,5 +144,44 @@ pub fn flush_settings() {
     let (tx, rx) = mpsc::channel();
     if save_tx().send(SaveCmd::Flush(tx)).is_ok() {
         let _ = rx.recv_timeout(Duration::from_millis(800));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn volumes_default_to_half_and_restore_the_last_mix_without_opening_the_mic() {
+        let dir = std::env::temp_dir().join(format!("lyra-volume-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut s = read_settings(&path);
+        assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume), (0.5, 0.5));
+        assert_eq!(s.master_volume, 50);
+        let mut legacy = serde_json::to_value(&s).unwrap();
+        legacy.as_object_mut().unwrap().remove("masterVolume");
+        legacy["overlayHidden"] = false.into();
+        let v = legacy["vocal"].as_object_mut().unwrap();
+        v.remove("monitorVolume");
+        v.remove("bgmVolume");
+        v.insert("gainDb".into(), 11.into());
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        s = read_settings(&path);
+        assert!(s.overlay_hidden);
+        assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume, s.vocal.gain_db), (0.5, 0.5, 11.));
+        assert_eq!(s.master_volume, 50);
+        for (master, voice, bgm) in [(76, 0.63, 0.37), (0, 0., 1.2), (100, 1., 0.), (120, 0., 0.)] {
+            s.master_volume = master;
+            s.vocal.monitor_volume = voice;
+            s.vocal.bgm_volume = bgm;
+            s.vocal.monitor_enabled = true;
+            write_to(&dir, &s);
+            s = read_settings(&path);
+            assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume), (voice, bgm));
+            assert_eq!(s.master_volume, master.min(100));
+            assert!(!s.vocal.monitor_enabled);
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }

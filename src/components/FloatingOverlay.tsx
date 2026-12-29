@@ -1,21 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import {
-  AArrowDown,
-  AArrowUp,
-  Languages,
-  Lock,
-  Mic2,
-  Minus,
-  Moon,
-  Pause,
-  Play,
-  Plus,
-  SkipBack,
-  SkipForward,
-  Sun,
-  Type,
-  X,
-} from 'lucide-react'
+import { Pause, Play, SkipBack, SkipForward } from 'lucide-react'
 import { api, clamp01, findActiveLineIndex } from '../api'
 import { PlaybackClock } from '../clock'
 import { useLyricFont } from '../fonts'
@@ -215,6 +199,7 @@ export function FloatingOverlay() {
 
   const prevLockRef = useRef<boolean | null>(null)
   const latestRevRef = useRef(0)
+  const lyricRevRef = useRef(0)
   const playbackRef = useRef<PlaybackState | null>(null)
   const badgeTimer = useRef<number | null>(null)
 
@@ -229,7 +214,7 @@ export function FloatingOverlay() {
     let unsubs: (() => void)[] = []
 
     const applyPlayback = (pb: PlaybackState) => {
-      if (pb.revision > 0 && pb.revision < latestRevRef.current) return
+      if (pb.revision < latestRevRef.current) return
       if (pb.revision > latestRevRef.current) latestRevRef.current = pb.revision
       playbackRef.current = pb
       clock.ingest(pb)
@@ -252,12 +237,19 @@ export function FloatingOverlay() {
           api.onPlayback((pb) => {
             if (mounted) applyPlayback(pb)
           }),
-          api.onLyrics((l) => {
-            if (!mounted) return
-            if (l && playbackRef.current && l.trackGeneration !== playbackRef.current.trackGeneration) {
-              return
+          api.onLyrics((snap) => {
+            if (!mounted || snap.playback.revision < lyricRevRef.current) return
+            const pb = playbackRef.current
+            if (!pb || snap.playback.revision > pb.revision) {
+              // A lyrics event can beat its playback event. Never re-anchor
+              // the clock for lyrics alone on the already active track.
+              if (!pb || pb.trackGeneration !== snap.playback.trackGeneration ||
+                pb.trackKey !== snap.playback.trackKey) applyPlayback(snap.playback)
             }
-            setLyrics(l)
+            if (snap.playback.trackGeneration !== playbackRef.current?.trackGeneration ||
+                snap.playback.trackKey !== playbackRef.current.trackKey) return
+            lyricRevRef.current = snap.playback.revision
+            setLyrics(snap.lyrics)
           }),
           api.onFonts((f) => mounted && setFonts(f)),
           api.onMode((active) => {
@@ -267,7 +259,8 @@ export function FloatingOverlay() {
               api
                 .getMediaSnapshot()
                 .then((snap) => {
-                  if (!mounted) return
+                  if (!mounted || snap.playback.revision < Math.max(latestRevRef.current, lyricRevRef.current)) return
+                  lyricRevRef.current = snap.playback.revision
                   applyPlayback(snap.playback)
                   setLyrics(snap.lyrics)
                 })
@@ -296,7 +289,8 @@ export function FloatingOverlay() {
         setSettings(b.settings)
         setFonts(b.fonts)
         setKtvActive(b.ktvActive)
-        if (b.playback.revision >= latestRevRef.current) {
+        if (b.playback.revision >= Math.max(latestRevRef.current, lyricRevRef.current)) {
+          lyricRevRef.current = b.playback.revision
           applyPlayback(b.playback)
           setLyrics(b.lyrics)
         }
@@ -403,9 +397,9 @@ export function FloatingOverlay() {
         onMouseLeave={() => setHovered(false)}
         onWheel={handleWheel}
       >
-        {/* Top floating icon-only pill */}
+        {/* Top floating toolbar */}
         <div
-          className={`mb-1.5 flex items-center gap-0.5 rounded-full border border-white/15 bg-[#16120E]/95 px-2 py-1 shadow-lg transition-all duration-150 ${
+          className={`mb-1.5 text-xs whitespace-nowrap flex items-center gap-0.5 rounded-full border border-white/15 bg-[#16120E]/95 px-2 py-1 shadow-lg transition-all duration-150 ${
             hovered && !settings?.clickThrough
               ? 'opacity-100 translate-y-0 pointer-events-auto'
               : 'opacity-0 -translate-y-0.5 pointer-events-none'
@@ -416,21 +410,21 @@ export function FloatingOverlay() {
             title="上一首"
             onClick={() => api.mediaControl('prev')}
           >
-            <SkipBack size={12} />
+            <SkipBack strokeWidth={1.5} size={12} />
           </button>
           <button
             className="w-6 h-6 rounded-full flex items-center justify-center text-white hover:bg-white/15 transition"
             title={playback?.isPlaying ? '暂停' : '播放'}
             onClick={() => api.mediaControl('play_pause')}
           >
-            {playback?.isPlaying ? <Pause size={12} /> : <Play size={12} />}
+            {playback?.isPlaying ? <Pause strokeWidth={1.5} size={12} /> : <Play strokeWidth={1.5} size={12} />}
           </button>
           <button
             className="w-6 h-6 rounded-full flex items-center justify-center text-white/85 hover:bg-white/15 hover:text-white transition"
             title="下一首"
             onClick={() => api.mediaControl('next')}
           >
-            <SkipForward size={12} />
+            <SkipForward strokeWidth={1.5} size={12} />
           </button>
 
           <div className="h-3 w-px bg-white/15 mx-0.5" />
@@ -440,20 +434,20 @@ export function FloatingOverlay() {
             title="歌词推后 0.1s"
             onClick={() => adjustOffset(-100)}
           >
-            <Minus size={12} />
+            −
           </button>
           <button
             className="w-6 h-6 rounded-full flex items-center justify-center text-white/85 hover:bg-white/15 hover:text-white transition"
             title="歌词提前 0.1s"
             onClick={() => adjustOffset(100)}
           >
-            <Plus size={12} />
+            +
           </button>
 
           <div className="h-3 w-px bg-white/15 mx-0.5" />
 
           <button
-            className="w-6 h-6 rounded-full flex items-center justify-center text-amber-200 hover:bg-white/15 transition"
+            className="w-6 h-6 rounded-full flex items-center justify-center text-white/80 hover:bg-white/15 transition"
             title={
               activeFont
                 ? `切换字体（当前：${activeFont.label}，共 ${fonts.length} 款）`
@@ -461,21 +455,21 @@ export function FloatingOverlay() {
             }
             onClick={cycleFont}
           >
-            <Type size={12} />
+            字体
           </button>
           <button
             className="w-6 h-6 rounded-full flex items-center justify-center text-white/85 hover:bg-white/15 hover:text-white transition"
             title={`减小字号 −2px（当前 ${baseFontSize}px）`}
             onClick={() => nudgeFontSize(-2)}
           >
-            <AArrowDown size={13} />
+            小
           </button>
           <button
             className="w-6 h-6 rounded-full flex items-center justify-center text-white/85 hover:bg-white/15 hover:text-white transition"
             title={`增大字号 +2px（当前 ${baseFontSize}px）`}
             onClick={() => nudgeFontSize(2)}
           >
-            <AArrowUp size={13} />
+            大
           </button>
 
           <div className="h-3 w-px bg-white/15 mx-0.5" />
@@ -485,19 +479,19 @@ export function FloatingOverlay() {
             title={settings?.overlaySurface === 'dark' ? '切换浅色桌面适配' : '切换深色桌面适配'}
             onClick={toggleSurface}
           >
-            {settings?.overlaySurface === 'dark' ? <Sun size={12} /> : <Moon size={12} />}
+            {settings?.overlaySurface === 'dark' ? '浅' : '深'}
           </button>
 
           <button
             className={`w-6 h-6 rounded-full flex items-center justify-center transition ${
               settings?.bilingual
-                ? 'text-amber-300 bg-amber-400/20 hover:bg-amber-400/30'
+                ? 'text-white bg-white/10 hover:bg-white/20'
                 : 'text-white/55 hover:bg-white/15 hover:text-white'
             }`}
             title="双语翻译"
             onClick={() => api.setBilingual(!(settings?.bilingual ?? true))}
           >
-            <Languages size={12} />
+            双语
           </button>
 
           <button
@@ -505,15 +499,15 @@ export function FloatingOverlay() {
             title="锁定穿透（歌词区按鼠标中键最高优先锁定/解锁）"
             onClick={() => api.setClickThrough(true)}
           >
-            <Lock size={11.5} />
+            穿透
           </button>
 
           <button
-            className="w-6 h-6 rounded-full flex items-center justify-center text-[#17120C] bg-gradient-to-br from-amber-400 to-amber-200 hover:brightness-110 shadow-[0_0_10px_rgba(245,158,11,0.45)] transition ml-0.5"
-            title="进入 K歌舞台"
+            className="px-2 text-white/80 hover:text-white"
+            title="进入 K 歌主舞台"
             onClick={() => api.enterKtvMode()}
           >
-            <Mic2 size={12} />
+            进入 K 歌主舞台
           </button>
 
           <button
@@ -521,7 +515,7 @@ export function FloatingOverlay() {
             title="隐藏（托盘可恢复）"
             onClick={() => api.setOverlayHidden(true)}
           >
-            <X size={12} />
+            隐藏
           </button>
         </div>
 

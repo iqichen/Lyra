@@ -1,3 +1,16 @@
+export interface CatalogSong {
+  id: number
+  title: string
+  artist: string
+  album: string
+  durationMs: number
+}
+
+export interface SongPage {
+  songs: CatalogSong[]
+  more: boolean
+}
+
 export interface FontOption {
   id: string
   label: string
@@ -6,12 +19,26 @@ export interface FontOption {
   revision: string
 }
 
+export interface VoiceTuning {
+  gainDb: number
+  compression: number
+  reduction: number
+  deEss: number
+  presence: number
+  body: number
+}
+
 export interface VocalParams {
+  compression: number
   gainDb: number
   monitorVolume: number
   bgmVolume: number
   highpassHz: number
   denoise: number
+  bypass: boolean
+  deEss: number
+  quietReductionDb: number
+  bodyDb: number
   presenceDb: number
   wet: number
   room: number
@@ -20,6 +47,8 @@ export interface VocalParams {
 }
 
 export interface AppSettings {
+  masterVolume: number
+  profile: { tuning: VoiceTuning, original: VocalParams, preset: string } | null
   overlayX: number | null
   overlayY: number | null
   fontSize: number
@@ -44,10 +73,24 @@ export interface AudioDeviceInfo {
 }
 
 export interface AudioTelemetry {
+  outputFormat: string
+  bgmFormat: string
+  feedbackLimited: boolean
+  recording: boolean
+  recordingSec: number
+  recordingFailed: boolean
+  inputTrebleDb: number
+  speakerMode: boolean
+  speakerPercent: number
   online: boolean
   recovering: boolean
   monitorEnabled: boolean
-  latencyMs: number
+  latencyMs: number | null
+  outputRate: number
+  outputPeriod: number
+  denoiseDelayMs: number
+  micQueueMs: number
+  droppedFrames: number
   rawMode: boolean
   exclusiveActive: boolean
   bgmActive: boolean
@@ -55,6 +98,7 @@ export interface AudioTelemetry {
   inputRmsDb: number
   inputPeakDb: number
   vocalRmsDb: number
+  vocalPeakDb: number
   outputRmsDb: number
   outputPeakDb: number
   clipping: boolean
@@ -69,6 +113,14 @@ export interface PlaybackState {
   isPlaying: boolean
   fromSmtc: boolean
   canSeek: boolean
+  playbackRate: number
+  details: {
+    subtitle: string
+    albumArtist: string
+    genres: string[]
+    trackNumber: number
+    albumTrackCount: number
+  }
   title: string
   artist: string
   album: string
@@ -112,7 +164,15 @@ export interface MediaSnapshot {
   lyrics: LyricsPayload | null
 }
 
+export interface VocalPreset {
+  id: string
+  label: string
+  group: string
+  desc: string
+}
+
 export interface BootstrapPayload {
+  presets: VocalPreset[]
   settings: AppSettings
   playback: PlaybackState
   lyrics: LyricsPayload | null

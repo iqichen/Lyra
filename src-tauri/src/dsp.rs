@@ -105,7 +105,7 @@ impl Biquad {
             self.set_identity();
             return;
         }
-        let f = freq_hz.clamp(20.0, max_f.min(400.0));
+        let f = freq_hz.clamp(20.0, max_f);
         let w0 = 2.0 * PI * (f / sr.max(8000.0));
         let cos_w0 = w0.cos();
         let sin_w0 = w0.sin();
@@ -185,18 +185,173 @@ impl Biquad {
     }
 }
 
-/// Studio-grade, zero-allocation hard-real-time vocal DSP chain:
-/// Smoothed Preamp Gain -> 2nd-order Butterworth HPF ->
-/// Boxiness Cut (-2.5dB @ 320Hz) -> Vocal Warmth (+1.4dB @ 185Hz) ->
-/// Air/Presence Shelf (@ 4.2kHz) -> Vocal Compressor w/ Makeup ->
-/// 6ms Tight Pre-Delay + Full 8-Comb / 4-Allpass Stereo Freeverb (auto-bypassed when dry) ->
-/// Smooth Analog-Style Soft Limiter.
+fn smoothing(sr: f32, seconds: f32) -> f32 {
+    1.0 - (-1.0 / (seconds * sr)).exp()
+}
+
+/// Estimate the room level before preamp gain. Every 10 ms update the
+/// estimate using the quietest RMS window from the last ~1.5 seconds.
+struct Expander {
+    window: usize,
+    count: usize,
+    sum: f32,
+    minima: [f32; 6],
+    slot: usize,
+    windows: usize,
+    floor: f32,
+    hold: usize,
+    gain: f32,
+    min_gain: f32,
+    target: f32,
+    open: f32,
+    close: f32,
+}
+
+impl Expander {
+    fn new(sr: f32) -> Self {
+        Self {
+            window: (sr * 0.010).round() as usize,
+            count: 0,
+            sum: 0.0,
+            minima: [1.0; 6],
+            slot: 0,
+            windows: 0,
+            floor: 0.001,
+            hold: 0,
+            gain: 1.0,
+            min_gain: 1.0,
+            target: 1.0,
+            open: smoothing(sr, 0.001),
+            close: smoothing(sr, 0.090),
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        self.sum += x * x;
+        self.count += 1;
+        if self.count == self.window {
+            let rms = (self.sum / self.window as f32).sqrt();
+            self.sum = 0.0;
+            self.count = 0;
+            // Ignore digital silence while the input is being primed.
+            if rms > 1e-6 {
+                self.minima[self.slot] = self.minima[self.slot].min(rms);
+            }
+            self.windows += 1;
+            if self.windows == 25 {
+                let min = self.minima.iter().copied().fold(1.0, f32::min);
+                if min < 1.0 {
+                    // Cap learning so sustained singing cannot raise the floor indefinitely.
+                    self.floor = min.clamp(0.00016, 0.004);
+                }
+                self.windows = 0;
+                self.slot = (self.slot + 1) % self.minima.len();
+                self.minima[self.slot] = 1.0;
+            }
+            if rms > self.floor * 2.5 {
+                self.hold = self.window * 14;
+            }
+            let ratio = ((rms / self.floor - 1.30) / 1.20).clamp(0.0, 1.0);
+            self.target =
+                self.min_gain + (1.0 - self.min_gain) * ratio * ratio * (3.0 - 2.0 * ratio);
+        }
+        // Fast path for consonants. A hold and slow release preserve the ends of phrases.
+        if x.abs() > self.floor * 5.5 {
+            self.hold = self.window * 14;
+        }
+        let target = if self.hold > 0 {
+            self.hold -= 1;
+            1.0
+        } else {
+            self.target.max(self.min_gain)
+        };
+        self.gain += (target - self.gain)
+            * if target > self.gain {
+                self.open
+            } else {
+                self.close
+            };
+        x * self.gain
+    }
+}
+
+/// A steep high-pass drives the detector. Attenuate only the upper band
+/// using a complementary one-pole split, with no lookahead or audio FIFO.
+struct DeEsser {
+    detector: Biquad,
+    high: f32,
+    full: f32,
+    low: f32,
+    split: f32,
+    detect: f32,
+    attack: f32,
+    release: f32,
+    amount: f32,
+    reduction: f32,
+}
+
+impl DeEsser {
+    fn new(sr: f32) -> Self {
+        let mut detector = Biquad::identity();
+        detector.set_highpass(sr, 5200.0);
+        let k = (PI * (4200.0 / sr).min(0.40)).tan();
+        Self {
+            detector,
+            high: 0.0,
+            full: 0.0,
+            low: 0.0,
+            split: k / (1.0 + k),
+            detect: smoothing(sr, 0.002),
+            attack: smoothing(sr, 0.002),
+            release: smoothing(sr, 0.055),
+            amount: 0.0,
+            reduction: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let high = self.detector.process(x);
+        self.high += (high * high - self.high) * self.detect;
+        self.full += (x * x - self.full) * self.detect;
+        let fraction = self.high / (self.full + 0.000025);
+        let target = self.amount * 0.8 * ((fraction - 0.12) / 0.50).clamp(0.0, 1.0);
+        let coeff = if target > self.reduction {
+            self.attack
+        } else {
+            self.release
+        };
+        self.reduction += coeff * (target - self.reduction);
+        let delta = (x - self.low) * self.split;
+        let low = self.low + delta;
+        self.low = low + delta;
+        x - self.reduction * (x - low)
+    }
+}
+
+#[inline]
+fn limit(x: f32) -> f32 {
+    if x.abs() <= 0.80 {
+        x
+    } else {
+        x.signum() * (0.80 + 0.16 * ((x.abs() - 0.80) / 0.16).tanh())
+    }
+}
+
+/// Causal vocal processing. The reverb delay is only on the wet branch.
 pub struct VocalDsp {
     sample_rate: f32,
     hpf: Biquad,
     mud_cut: Biquad,
     warmth: Biquad,
     presence: Biquad,
+    expander: Expander,
+    de_esser: DeEsser,
+    bypass: bool,
+    dry_fraction: f32,
+    initialized: bool,
+    threshold: f32,
     comp_env: f32,
     comp_attack: f32,
     comp_release: f32,
@@ -238,6 +393,12 @@ impl VocalDsp {
             mud_cut,
             warmth,
             presence: Biquad::identity(),
+            expander: Expander::new(sr),
+            de_esser: DeEsser::new(sr),
+            bypass: false,
+            dry_fraction: 0.0,
+            initialized: false,
+            threshold: 0.2,
             comp_env: 0.0,
             comp_attack: 1.0 - (-1.0 / (0.006 * sr)).exp(),
             comp_release: 1.0 - (-1.0 / (0.110 * sr)).exp(),
@@ -264,6 +425,9 @@ impl VocalDsp {
         self.mud_cut.reset();
         self.warmth.reset();
         self.presence.reset();
+        self.expander = Expander::new(self.sample_rate);
+        self.de_esser = DeEsser::new(self.sample_rate);
+        self.initialized = false;
         self.comp_env = 0.0;
         self.reverb_energy = 0.0;
         self.pre_delay.clear();
@@ -275,15 +439,38 @@ impl VocalDsp {
         }
     }
 
-    /// Updates block-rate targets & filter coefficients once per audio buffer (zero per-sample powf/cos/sin).
+    /// Update filter coefficients and control targets once per audio buffer.
     #[inline]
     pub fn prepare_block(&mut self, p: &VocalParams) {
+        self.threshold = p.compression.clamp(0.16, 0.23);
         self.gain_target = 10.0_f32.powf(p.gain_db.clamp(-18.0, 30.0) / 20.0);
         self.vol_target = p.monitor_volume.clamp(0.0, 1.0) * 1.25;
+        if self.bypass && !p.bypass && self.dry_fraction == 1.0 {
+            // Clear frozen filter / reverb history before fading out of bypass.
+            self.reset();
+            self.initialized = true;
+        }
+        self.bypass = p.bypass;
+        self.expander.min_gain = 10.0_f32.powf(-p.quiet_reduction_db.clamp(0.0, 18.0) / 20.0);
+        self.de_esser.amount = if self.sample_rate >= 16000.0 {
+            p.de_ess.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.mud_cut
+            .set_peaking(self.sample_rate, 320.0, 1.15, p.body_db.clamp(-6.0, 4.0));
         self.wet_target = p.wet.clamp(0.0, 1.0);
         self.feedback_target = 0.68 + 0.27 * p.room.clamp(0.0, 1.0);
         self.damping_target = 0.15 + 0.50 * p.damping.clamp(0.0, 1.0);
-        self.hpf.set_highpass(self.sample_rate, p.highpass_hz);
+        self.hpf
+            .set_highpass(self.sample_rate, p.highpass_hz.clamp(0.0, 400.0));
+        if !self.initialized {
+            self.initialized = true;
+            self.dry_fraction = if p.bypass { 1.0 } else { 0.0 };
+            self.gain_cur = self.gain_target;
+            self.vol_cur = self.vol_target;
+            self.wet_cur = self.wet_target;
+        }
         self.presence
             .set_highshelf(self.sample_rate, 4200.0, p.presence_db.clamp(-6.0, 8.0));
     }
@@ -295,16 +482,26 @@ impl VocalDsp {
         self.vol_cur += (self.vol_target - self.vol_cur) * self.param_smooth;
         self.wet_cur += (self.wet_target - self.wet_cur) * self.param_smooth;
 
-        // 1. Preamp input gain
-        let mut x = mono_in * self.gain_cur;
+        let mono_in = if mono_in.is_finite() { mono_in } else { 0.0 };
+        let dry = mono_in * self.gain_cur * self.vol_cur;
+        let step = 1.0 / (0.008 * self.sample_rate);
+        if self.bypass {
+            self.dry_fraction = (self.dry_fraction + step).min(1.0);
+            if self.dry_fraction >= 1.0 {
+                return (dry, dry, dry.abs() > 0.96);
+            }
+        } else {
+            self.dry_fraction = (self.dry_fraction - step).max(0.0);
+        }
 
         // 2. Butterworth HPF + Studio Vocal EQ
-        x = self.hpf.process(x);
+        let mut x = self.expander.process(self.hpf.process(mono_in)) * self.gain_cur;
         x = self.mud_cut.process(x);
         x = self.warmth.process(x);
         x = self.presence.process(x);
+        x = self.de_esser.process(x);
 
-        // 3. Vocal Compressor with gentle automatic makeup (+3.4 dB)
+        // Soft knee into a 2:1 compressor. Keep quiet passages close to unity.
         let abs_x = x.abs();
         let comp_coeff = if abs_x > self.comp_env {
             self.comp_attack
@@ -312,12 +509,17 @@ impl VocalDsp {
             self.comp_release
         };
         self.comp_env += (abs_x - self.comp_env) * comp_coeff;
-        const COMP_THRESH: f32 = 0.14;
-        if self.comp_env > COMP_THRESH {
-            let over = self.comp_env / COMP_THRESH;
-            x *= over.powf(-0.66);
+        let threshold = self.threshold;
+        if self.comp_env > threshold - 0.05 {
+            let over = if self.comp_env < threshold + 0.05 {
+                let knee = self.comp_env - (threshold - 0.05);
+                threshold + knee * knee / 0.20
+            } else {
+                self.comp_env
+            };
+            x *= (threshold / over).sqrt();
         }
-        x *= 1.48;
+        x *= 1.20;
 
         // 4. Stereo Freeverb (auto-bypassed when dry & tail decayed to zero)
         let (wl, wr) = if self.wet_cur > 0.001 || self.reverb_energy > 1e-5 {
@@ -344,13 +546,15 @@ impl VocalDsp {
             (0.0, 0.0)
         };
 
-        let dry_mix = 1.0 - self.wet_cur * 0.28;
+        // Keep the direct voice in front, including in the larger rooms.
+        let dry_mix = 1.0 - self.wet_cur * 0.05;
         let raw_l = (x * dry_mix + wl * self.wet_cur * 1.35) * self.vol_cur;
         let raw_r = (x * dry_mix + wr * self.wet_cur * 1.35) * self.vol_cur;
 
         let clipped = raw_l.abs() > 0.96 || raw_r.abs() > 0.96;
-        let out_l = (raw_l * 1.02).tanh() * 0.96;
-        let out_r = (raw_r * 1.02).tanh() * 0.96;
+        let blend = |wet: f32| wet + self.dry_fraction * (dry - wet);
+        let out_l = blend(limit(raw_l));
+        let out_r = blend(limit(raw_r));
 
         if !out_l.is_finite() || !out_r.is_finite() {
             self.reset();
@@ -375,9 +579,194 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dry_is_uncolored_and_does_not_replay_tail() {
+        let mut d = VocalDsp::new(48000);
+        let p = VocalParams { bypass: true, ..Default::default() };
+        let mut p = VocalParams {
+            monitor_volume: 0.8,
+            gain_db: 0.0,
+            ..p
+        };
+        d.prepare_block(&p);
+        for v in [0.3, -0.44, 0.9, 0.0] {
+            assert_eq!(d.process_sample(v), (v, v, false));
+        }
+        p = VocalParams::from_preset("close", Some(&p));
+        d.prepare_block(&p);
+        for _ in 0..5000 {
+            d.process_sample(0.3);
+        }
+        d.prepare_block(&VocalParams { bypass: true, ..p.clone() });
+        for _ in 0..1000 {
+            d.process_sample(0.0);
+        }
+        d.prepare_block(&p);
+        for _ in 0..6000 {
+            assert_eq!(d.process_sample(0.0).0, 0.0);
+        }
+    }
+
+    #[test]
+    fn presets_preserve_trim_and_keep_quiet_vocals_audible() {
+        let mut params = VocalParams {
+            gain_db: 14.0,
+            monitor_volume: 0.8,
+            ..Default::default()
+        };
+        for mode in crate::models::PRESETS.iter().map(|p| p.id) {
+            params = VocalParams::from_preset(mode, Some(&params));
+            assert_eq!(params.gain_db, 14.0);
+            assert_eq!(params.monitor_volume, 0.8);
+            let mut d = VocalDsp::new(48000);
+            d.prepare_block(&params);
+            for db in [-30.0f32, -20.0] {
+                let mut peak = 0.0f32;
+                let amp = 10.0_f32.powf(db / 20.0);
+                for i in 0..96000 {
+                    let v = amp * (i as f32 * 2.0 * PI * 220.0 / 48000.0).sin();
+                    let sample = d.process_sample(v).0;
+                    if i > 72000 {
+                        peak = peak.max(sample.abs());
+                    }
+                }
+                let output = linear_to_db(peak);
+                eprintln!("{mode} {db} dBFS -> {output:.1} dBFS");
+                assert!(output >= db + 10.0 && output <= -1.0);
+            }
+        }
+        params.gain_db = 7.5;
+        assert_eq!(VocalParams::from_preset("close", Some(&params)).gain_db, 7.5);
+    }
+
+    #[test]
+    fn de_esser_targets_sibilance_and_preserves_midrange() {
+        let rms = |freq: f32, amount: f32| {
+            let mut d = VocalDsp::new(48000);
+            let mut p = VocalParams::from_preset("close", None);
+            p.wet = 0.0;
+            p.quiet_reduction_db = 0.0;
+            p.de_ess = amount;
+            d.prepare_block(&p);
+            let mut e = 0.0;
+            for i in 0..12000 {
+                let v = (i as f32 * 2.0 * PI * freq / 48000.0).sin() * 0.045;
+                let y = d.process_sample(v).0;
+                if i >= 6000 {
+                    e += y * y;
+                }
+            }
+            (e / 6000.0f32).sqrt()
+        };
+        let delta = |f| linear_to_db(rms(f, 0.65) / rms(f, 0.0));
+        eprintln!(
+            "De-esser change at 1k / 8k: {:.2} / {:.2} dB",
+            delta(1000.0),
+            delta(8000.0)
+        );
+        assert!(delta(1000.0).abs() < 0.1);
+        assert!(delta(8000.0) < -3.0);
+    }
+
+    #[test]
+    fn expander_learns_room_opens_fast_and_holds_quiet_tails() {
+        let mut gate = Expander::new(48000.0);
+        gate.min_gain = 10.0_f32.powf(-12.0 / 20.0);
+        let mut seed = 41u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed as i32 as f32 / i32::MAX as f32 * 0.008
+        };
+        for _ in 0..96000 {
+            gate.process(noise());
+        }
+        eprintln!("Room attenuation: {:.1} dB", linear_to_db(gate.gain));
+        assert!((gate.gain - gate.min_gain).abs() < 0.01);
+        for _ in 0..200 {
+            gate.process(0.06);
+        }
+        assert!(gate.gain > 0.97);
+        for _ in 0..4800 {
+            gate.process(noise());
+        }
+        assert!(gate.gain > 0.97);
+        for _ in 0..36000 {
+            gate.process(noise());
+        }
+        assert!(gate.gain < 0.28);
+    }
+
+    #[test]
+    fn limiter_is_linear_below_knee_and_bounded_above() {
+        for i in -800..=800 {
+            let x = i as f32 / 1000.0;
+            assert_eq!(limit(x), x);
+        }
+        for x in [-50.0, -1.0, 0.81, 1.0, 50.0] {
+            assert!(limit(x).abs() < 0.961);
+        }
+    }
+
+    #[test]
+    #[ignore = "run with --profile fast for a local timing profile"]
+    fn warm_callback_profile() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        for (rate, frames) in [(44100, 147), (48000, 160), (48000, 480), (96000, 320)] {
+            let p = VocalParams::from_preset("close", None);
+            let mut d = VocalDsp::new(rate);
+            let mut times = Vec::with_capacity(3000);
+            let block: Vec<_> = (0..frames)
+                .map(|i| {
+                    let phase = i as f32 * 2.0 * PI / rate as f32;
+                    0.25 * (phase * 330.0).sin() + 0.03 * (phase * 7300.0).sin()
+                })
+                .collect();
+            for i in 0..3100 {
+                let t = Instant::now();
+                d.prepare_block(black_box(&p));
+                for s in &block {
+                    let (l, r, _) = black_box(d.process_sample(*s));
+                    assert!(l.is_finite() && r.is_finite());
+                }
+                if i >= 100 {
+                    times.push(t.elapsed().as_nanos() as f64 / 1000.0);
+                }
+            }
+            times.sort_unstable_by(f64::total_cmp);
+            eprintln!(
+                "{rate} Hz x {frames}: p50 {:.1} us, p99 {:.1} us, max {:.1} us, budget {:.1} us",
+                times[1500],
+                times[2970],
+                times[2999],
+                frames as f64 * 1e6 / rate as f64
+            );
+        }
+    }
+
+    #[test]
+    fn old_custom_settings_keep_gain_and_effects_off() {
+        let mut old = serde_json::to_value(VocalParams::default()).unwrap();
+        old["gainDb"] = 10.0.into();
+        for name in ["bypass", "bodyDb", "deEss", "quietReductionDb"] {
+            old.as_object_mut().unwrap().remove(name);
+        }
+        let p: VocalParams = serde_json::from_value(old).unwrap();
+        assert_eq!(
+            (p.gain_db, p.body_db, p.de_ess, p.quiet_reduction_db),
+            (10.0, -2.5, 0.0, 0.0)
+        );
+        let warm = VocalParams::from_preset("close", Some(&p));
+        assert_eq!(
+            (warm.denoise, warm.monitor_enabled, warm.bypass),
+            (0.0, false, false)
+        );
+        assert_eq!(warm.bgm_volume, p.bgm_volume);
+    }
+
+    #[test]
     fn dsp_produces_finite_stereo_reverb() {
         let mut dsp = VocalDsp::new(48000);
-        let params = VocalParams::from_preset("ktv", None);
+        let params = VocalParams::from_preset("ballad", None);
         dsp.prepare_block(&params);
         let mut energy = 0.0f32;
         for i in 0..6400 {
@@ -398,7 +787,7 @@ mod tests {
     #[test]
     fn dsp_remains_stable_at_low_sample_rate() {
         let mut dsp = VocalDsp::new(8000);
-        let mut params = VocalParams::from_preset("studio", None);
+        let mut params = VocalParams::from_preset("silver", None);
         params.presence_db = 6.0;
         dsp.prepare_block(&params);
         for i in 0..2000 {

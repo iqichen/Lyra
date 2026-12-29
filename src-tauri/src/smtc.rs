@@ -273,6 +273,7 @@ mod win_impl {
         cached_title: String,
         cached_artist: String,
         cached_album: String,
+        details: crate::models::TrackDetails,
         cached_track_key: String,
         last_meta_fetch: Instant,
 
@@ -332,6 +333,7 @@ mod win_impl {
                 cached_title: String::new(),
                 cached_artist: String::new(),
                 cached_album: String::new(),
+                details: Default::default(),
                 cached_track_key: String::new(),
                 last_meta_fetch: past,
                 cached_cover_id: None,
@@ -359,11 +361,15 @@ mod win_impl {
         }
 
         /// Called by the main SMTC loop when the async CoverWorker commits a verified cover.
-        pub fn note_cover_committed(&mut self, track_generation: u64, id: String, hash: u64) {
-            if track_generation == self.track_generation {
-                self.cached_cover_id = Some(id);
-                self.cached_cover_hash = Some(hash);
+        pub fn note_cover_committed(&mut self, generation: u64, key: &str, id: String, hash: u64) -> bool {
+            if generation != self.track_generation || key != self.cached_track_key
+                || self.cached_cover_id.as_ref() == Some(&id)
+            {
+                return false;
             }
+            self.cached_cover_id = Some(id);
+            self.cached_cover_hash = Some(hash);
+            true
         }
 
         fn detach_session(&mut self) {
@@ -394,6 +400,7 @@ mod win_impl {
             self.cached_title.clear();
             self.cached_artist.clear();
             self.cached_album.clear();
+            self.details = Default::default();
             self.cached_track_key.clear();
             self.last_meta_fetch = past;
             self.cached_cover_id = None;
@@ -662,6 +669,8 @@ mod win_impl {
 
             // 1. Read PlaybackInfo (preserving last trusted state on transient COM failure)
             let prev_playing = self.playing;
+            let predicted_before = self.predicted_position_ms();
+            let prev_rate = self.playback_rate;
             let mut pb_read_ok = false;
             if let Ok(info) = session.GetPlaybackInfo() {
                 if let Ok(status) = info.PlaybackStatus() {
@@ -677,17 +686,18 @@ mod win_impl {
                 if let Ok(controls) = info.Controls() {
                     self.can_seek = controls.IsPlaybackPositionEnabled().unwrap_or(false);
                 }
-                if let Ok(rate_ref) = info.PlaybackRate() {
-                    if let Ok(r) = rate_ref.Value() {
-                        if r.is_finite() && (0.25..=4.0).contains(&r) {
-                            self.playback_rate = r;
-                        }
-                    }
+                self.playback_rate = info.PlaybackRate().and_then(|r| r.Value()).ok()
+                    .filter(|r| r.is_finite() && (0.25..=4.0).contains(r))
+                    .unwrap_or(1.0);
+                if self.playback_rate != prev_rate {
+                    self.anchor_pos_ms = predicted_before;
+                    self.anchor_instant = Instant::now();
                 }
             }
 
             // 2. Sample TimelineProperties AND capture Instant IMMEDIATELY before any slow metadata/cover call
             let tl_sample_instant = Instant::now();
+            let tl_sample_time = now_filetime_100ns();
             let mut tl_read_ok = false;
             let mut tl_start_ms = self.start_ms;
             let mut tl_end_ms = self.end_ms;
@@ -782,6 +792,20 @@ mod win_impl {
                             .map(|h| h.to_string_lossy().trim().to_string())
                             .unwrap_or_default();
 
+                        let genres = props.Genres().ok().map(|items| {
+                            (0..items.Size().unwrap_or(0).min(16))
+                                .filter_map(|i| items.GetAt(i).ok())
+                                .map(|s| s.to_string_lossy())
+                                .filter(|s| !s.trim().is_empty())
+                                .collect()
+                        }).unwrap_or_default();
+                        self.details = crate::models::TrackDetails {
+                            genres,
+                            subtitle: props.Subtitle().map(|v| v.to_string_lossy()).unwrap_or_default(),
+                            album_artist: props.AlbumArtist().map(|v| v.to_string_lossy()).unwrap_or_default(),
+                            album_track_count: props.AlbumTrackCount().unwrap_or_default(),
+                            track_number: props.TrackNumber().unwrap_or_default(),
+                        };
                         // Handle late-arriving album on the exact same title+artist without clearing state!
                         let same_title_artist = !self.cached_title.is_empty()
                             && new_title == self.cached_title
@@ -821,7 +845,7 @@ mod win_impl {
                         }
 
                         // Submit cover read asynchronously to the dedicated coalescing CoverWorker
-                        let need_cover = track_changed
+                        let need_cover = track_changed || album_updated
                             || (flags & DIRTY_MEDIA) != 0
                             || ((self.cached_cover_id.is_none() && now < self.cover_retry_until)
                                 || now < self.cover_settle_until)
@@ -855,11 +879,11 @@ mod win_impl {
 
             // 4. Reconcile TimelineProperties with track switches, pause-freeze, and single-track loop
             let age_ms = if tl_updated_100ns > 0 {
-                (now_filetime_100ns() - tl_updated_100ns) / 10_000
+                (tl_sample_time - tl_updated_100ns) / 10_000
             } else {
                 -1
             };
-            let predicted_before = self.predicted_position_ms();
+            let media_age_ms = (age_ms as f64 * self.playback_rate).round() as i64;
 
             if tl_read_ok {
                 let prev_end = self.end_ms;
@@ -933,9 +957,9 @@ mod win_impl {
                         if !was_connected {
                             let plausible_age = tl_updated_100ns > 0
                                 && (0..600_000).contains(&age_ms)
-                                && (tl_end_ms <= 1_000 || tl_norm_pos_ms + age_ms <= tl_end_ms + 2_000);
+                                && (tl_end_ms <= 1_000 || tl_norm_pos_ms + media_age_ms <= tl_end_ms + 2_000);
                             self.anchor_pos_ms = if plausible_age {
-                                tl_norm_pos_ms + age_ms
+                                tl_norm_pos_ms + media_age_ms
                             } else {
                                 tl_norm_pos_ms
                             };
@@ -943,7 +967,7 @@ mod win_impl {
                         } else if track_changed || looped_to_start {
                             let fresh_age = tl_updated_changed && (0..2_000).contains(&age_ms);
                             self.anchor_pos_ms = if fresh_age {
-                                tl_norm_pos_ms + age_ms
+                                tl_norm_pos_ms + media_age_ms
                             } else {
                                 tl_norm_pos_ms
                             };
@@ -956,7 +980,7 @@ mod win_impl {
                             let fresh_age = tl_updated_changed && (0..2_000).contains(&age_ms);
                             if pos_changed || fresh_age {
                                 self.anchor_pos_ms = if fresh_age {
-                                    tl_norm_pos_ms + age_ms
+                                    tl_norm_pos_ms + media_age_ms
                                 } else {
                                     tl_norm_pos_ms
                                 };
@@ -968,7 +992,7 @@ mod win_impl {
                         } else if pos_changed {
                             let fresh_age = tl_updated_changed && (0..2_000).contains(&age_ms);
                             let next_pos = if fresh_age {
-                                tl_norm_pos_ms + age_ms
+                                tl_norm_pos_ms + media_age_ms
                             } else {
                                 tl_norm_pos_ms
                             };
@@ -978,7 +1002,7 @@ mod win_impl {
                             self.anchor_pos_ms = next_pos;
                             self.anchor_instant = tl_sample_instant;
                         } else if tl_updated_changed && (0..2_000).contains(&age_ms) {
-                            let next_pos = tl_norm_pos_ms + age_ms;
+                            let next_pos = tl_norm_pos_ms + media_age_ms;
                             if (next_pos - predicted_before).abs() > 800 {
                                 seek_or_loop_jump = true;
                             }
@@ -1013,6 +1037,8 @@ mod win_impl {
                     is_playing: self.playing,
                     from_smtc: true,
                     can_seek: self.can_seek,
+                    playback_rate: self.playback_rate,
+                    details: self.details.clone(),
                     title: self.cached_title.clone(),
                     artist: self.cached_artist.clone(),
                     album: self.cached_album.clone(),

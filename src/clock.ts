@@ -12,6 +12,7 @@ export class PlaybackClock {
   private anchorPosMs = 0
   private anchorPerf = 0
   private playing = false
+  private rate = 1
   private trackKey = ''
   private trackGen = 0
   private durationMs = 0
@@ -39,12 +40,15 @@ export class PlaybackClock {
     const nowPerf = performance.now()
     const trackChanged = pb.trackGeneration !== this.trackGen || pb.trackKey !== this.trackKey
     const playChanged = pb.isPlaying !== this.playing
+    const rate = pb.playbackRate > 0 ? pb.playbackRate : 1
+    const rateChanged = rate !== this.rate
+    this.rate = rate
 
     const ageMs =
       pb.isPlaying && pb.timestampMs > 0
         ? Math.min(250, Math.max(0, Date.now() - pb.timestampMs))
         : 0
-    const rawIncoming = pb.positionMs + ageMs
+    const rawIncoming = pb.positionMs + ageMs * rate
     const incomingPos =
       pb.durationMs > 1000
         ? Math.min(pb.durationMs, Math.max(0, rawIncoming))
@@ -77,7 +81,7 @@ export class PlaybackClock {
       this.seekHoldUntilPerf = 0
     }
 
-    if (playChanged) {
+    if (playChanged || rateChanged) {
       this.playing = true
       this.anchorPosMs = incomingPos
       this.anchorPerf = nowPerf
@@ -120,7 +124,7 @@ export class PlaybackClock {
   revertSeek() {
     this.seekHoldUntilPerf = 0
     const nowPerf = performance.now()
-    const elapsed = this.authPlaying ? Math.max(0, nowPerf - this.authPerf) : 0
+    const elapsed = this.authPlaying ? Math.max(0, nowPerf - this.authPerf) * this.rate : 0
     let restored = this.authPosMs + elapsed
     if (this.durationMs > 1000 && restored > this.durationMs) {
       restored = this.durationMs
@@ -136,7 +140,7 @@ export class PlaybackClock {
   now(): number {
     if (!this.playing) return this.anchorPosMs
     const elapsed = Math.max(0, performance.now() - this.anchorPerf)
-    let pos = this.anchorPosMs + elapsed
+    let pos = this.anchorPosMs + elapsed * this.rate
     if (this.driftOffsetMs !== 0) {
       const frac = Math.min(1, elapsed / 260)
       pos += this.driftOffsetMs * frac
