@@ -136,15 +136,6 @@ fn build_tray_menu(app: &AppHandle, state: &AppState) -> tauri::Result<Menu<taur
         s.click_through,
         None::<&str>,
     )?;
-    let bi_item = CheckMenuItem::with_id(app, "bilingual", "双语翻译", true, s.bilingual, None::<&str>)?;
-    let surface_item = CheckMenuItem::with_id(
-        app,
-        "surface-dark",
-        "桌面背景适配",
-        true,
-        s.overlay_surface == "dark",
-        None::<&str>,
-    )?;
 
     let mut font_check_items: Vec<CheckMenuItem<tauri::Wry>> = Vec::new();
     for f in &font_list {
@@ -173,7 +164,7 @@ fn build_tray_menu(app: &AppHandle, state: &AppState) -> tauri::Result<Menu<taur
     font_refs.push(&refresh_fonts_item);
     let font_submenu = Submenu::with_items(app, "歌词字体", true, &font_refs)?;
 
-    let size_options: &[u32] = &[32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52];
+    let size_options: &[u32] = &[24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44];
     let mut size_items: Vec<CheckMenuItem<tauri::Wry>> = Vec::new();
     for sz in size_options {
         let item = CheckMenuItem::with_id(
@@ -201,8 +192,6 @@ fn build_tray_menu(app: &AppHandle, state: &AppState) -> tauri::Result<Menu<taur
             &ktv_item,
             &toggle_item,
             &lock_item,
-            &bi_item,
-            &surface_item,
             &font_submenu,
             &size_submenu,
             &sep,
@@ -304,22 +293,6 @@ fn set_lyric_font_impl(app: &AppHandle, state: &AppState, font: String) -> AppSe
     let updated = {
         let mut s = state.settings.lock().unwrap();
         s.lyric_font = resolved;
-        save_settings(&s);
-        s.clone()
-    };
-    emit_settings(app, &updated);
-    sync_tray_menu(app, state);
-    updated
-}
-
-fn set_overlay_surface_impl(app: &AppHandle, state: &AppState, surface: String) -> AppSettings {
-    let updated = {
-        let mut s = state.settings.lock().unwrap();
-        s.overlay_surface = if surface == "dark" {
-            "dark".to_string()
-        } else {
-            "light".to_string()
-        };
         save_settings(&s);
         s.clone()
     };
@@ -535,23 +508,10 @@ fn reset_offset_ms(app: AppHandle, state: State<'_, Arc<AppState>>) -> AppSettin
 }
 
 #[tauri::command]
-fn set_bilingual(app: AppHandle, state: State<'_, Arc<AppState>>, enabled: bool) -> AppSettings {
-    let updated = {
-        let mut s = state.settings.lock().unwrap();
-        s.bilingual = enabled;
-        save_settings(&s);
-        s.clone()
-    };
-    emit_settings(&app, &updated);
-    sync_tray_menu(&app, &state);
-    updated
-}
-
-#[tauri::command]
 fn adjust_font_size(app: AppHandle, state: State<'_, Arc<AppState>>, delta: i32) -> AppSettings {
     let updated = {
         let mut s = state.settings.lock().unwrap();
-        let next = (s.font_size as i32 + delta).clamp(24, 60) as u32;
+        let next = (s.font_size as i32 + delta).clamp(22, 44) as u32;
         s.font_size = next;
         save_settings(&s);
         s.clone()
@@ -591,15 +551,6 @@ fn open_recordings_dir() -> Result<(), String> {
 #[tauri::command]
 fn open_fonts_dir(state: State<'_, Arc<AppState>>) {
     open_fonts_folder_impl(&state);
-}
-
-#[tauri::command]
-fn set_overlay_surface(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    surface: String,
-) -> AppSettings {
-    set_overlay_surface_impl(&app, &state, surface)
 }
 
 #[tauri::command]
@@ -1353,7 +1304,7 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
                 if let Ok(sz) = size_str.parse::<u32>() {
                     let updated = {
                         let mut cfg = state_menu.settings.lock().unwrap();
-                        cfg.font_size = sz.clamp(24, 60);
+                        cfg.font_size = sz.clamp(22, 44);
                         save_settings(&cfg);
                         cfg.clone()
                     };
@@ -1371,21 +1322,6 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
                 "lock" => {
                     let locked = !state_menu.settings.lock().unwrap().click_through;
                     toggle_click_through_impl(app, &state_menu, locked);
-                }
-                "bilingual" => {
-                    let updated = {
-                        let mut cfg = state_menu.settings.lock().unwrap();
-                        cfg.bilingual = !cfg.bilingual;
-                        save_settings(&cfg);
-                        cfg.clone()
-                    };
-                    emit_settings(app, &updated);
-                    sync_tray_menu(app, &state_menu);
-                }
-                "surface-dark" => {
-                    let is_dark = state_menu.settings.lock().unwrap().overlay_surface == "dark";
-                    let next = if is_dark { "light" } else { "dark" };
-                    set_overlay_surface_impl(app, &state_menu, next.to_string());
                 }
                 "quit" => quit_app(app, &state_menu),
                 _ => {}
@@ -1519,14 +1455,12 @@ pub fn run() {
             set_overlay_hidden,
             adjust_offset_ms,
             reset_offset_ms,
-            set_bilingual,
             adjust_font_size,
             set_lyric_font,
             refresh_fonts,
             open_fonts_dir,
             open_recordings_dir,
             set_recording,
-            set_overlay_surface,
             media_control,
             media_seek,
             catalog::search_songs,
@@ -1563,8 +1497,8 @@ pub fn run() {
                         let size = mon.size();
                         let pos = mon.position();
                         let scale = mon.scale_factor();
-                        let win_w = (740.0 * scale) as i32;
-                        let win_h = (176.0 * scale) as i32;
+                        let win_w = (860.0 * scale) as i32;
+                        let win_h = (212.0 * scale) as i32;
                         let x = pos.x + (size.width as i32 - win_w) / 2;
                         let y = pos.y + size.height as i32 - win_h - (54.0 * scale) as i32;
                         let _ = overlay.set_position(PhysicalPosition::new(x, y));

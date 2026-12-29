@@ -101,7 +101,6 @@ export function createStageDemo(native: Api) {
     profile: null,
     overlayX: null,
     overlayY: null,
-    overlaySurface: 'dark',
     overlayHidden: true,
     clickThrough: false,
     fontSize: 32,

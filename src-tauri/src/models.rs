@@ -152,10 +152,6 @@ fn default_lyric_font() -> String {
     String::new()
 }
 
-fn default_overlay_surface() -> String {
-    "light".to_string()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -170,8 +166,6 @@ pub struct AppSettings {
     pub bilingual: bool,
     #[serde(default = "default_lyric_font")]
     pub lyric_font: String,
-    #[serde(default = "default_overlay_surface")]
-    pub overlay_surface: String,
     pub input_device: Option<String>,
     pub output_device: Option<String>,
     #[serde(default)]
@@ -194,13 +188,12 @@ impl Default for AppSettings {
             master_volume: default_master_volume(),
             overlay_x: None,
             overlay_y: None,
-            font_size: 40,
+            font_size: 32,
             offset_ms: 0,
             click_through: false,
             overlay_hidden: true,
             bilingual: true,
             lyric_font: default_lyric_font(),
-            overlay_surface: default_overlay_surface(),
             input_device: None,
             output_device: None,
             exclusive_mode: true,

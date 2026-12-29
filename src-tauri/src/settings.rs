@@ -39,7 +39,7 @@ fn read_settings(path: &std::path::Path) -> AppSettings {
                 _ => {}
             }
             parsed.master_volume = parsed.master_volume.min(100);
-            parsed.font_size = parsed.font_size.clamp(24, 60);
+            parsed.font_size = parsed.font_size.clamp(22, 44);
             // Zero is an intentional mute. Preserve it across restarts.
             for (value, maximum) in [
                 (&mut parsed.vocal.monitor_volume, 1.0),

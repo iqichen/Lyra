@@ -57,7 +57,6 @@ export interface AppSettings {
   overlayHidden: boolean
   bilingual: boolean
   lyricFont: string
-  overlaySurface: 'light' | 'dark'
   inputDevice: string | null
   outputDevice: string | null
   exclusiveMode: boolean

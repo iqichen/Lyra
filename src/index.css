@@ -80,4 +80,37 @@ input[type='range'].lyra-slider::-webkit-slider-thumb:hover {
   .stage-icon[aria-pressed=true], .panel-confirm {
     @apply bg-amber-300/[0.15] text-amber-200 shadow-[inset_0_0_0_1px_rgba(253,230,138,0.28)];
   }
+  .overlay-float-hover-dark {
+    background: rgba(14, 16, 24, 0.44);
+    border-color: rgba(255, 255, 255, 0.13);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+  }
+  .overlay-float-hover-light {
+    background: rgba(255, 255, 255, 0.72);
+    border-color: rgba(15, 23, 42, 0.11);
+    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
+  }
+  .overlay-toolbar {
+    background: linear-gradient(180deg, rgba(30, 33, 46, 0.88) 0%, rgba(13, 15, 23, 0.92) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+  .overlay-btn {
+    @apply h-7 w-7 rounded-full flex items-center justify-center text-white/75 hover:bg-white/[0.11] hover:text-white transition-colors;
+  }
+}
+
+@keyframes overlay-line-enter {
+  from {
+    opacity: 0.55;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.overlay-line-enter {
+  animation: overlay-line-enter 220ms ease-out;
 }

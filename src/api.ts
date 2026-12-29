@@ -43,13 +43,10 @@ export const api = {
   setOverlayHidden: (hidden: boolean) => invoke<void>('set_overlay_hidden', { hidden }),
   adjustOffsetMs: (delta: number) => invoke<AppSettings>('adjust_offset_ms', { delta }),
   resetOffsetMs: () => invoke<AppSettings>('reset_offset_ms'),
-  setBilingual: (enabled: boolean) => invoke<AppSettings>('set_bilingual', { enabled }),
   adjustFontSize: (delta: number) => invoke<AppSettings>('adjust_font_size', { delta }),
   setLyricFont: (font: string) => invoke<AppSettings>('set_lyric_font', { font }),
   refreshFonts: () => invoke<FontOption[]>('refresh_fonts'),
   openFontsDir: () => invoke<void>('open_fonts_dir'),
-  setOverlaySurface: (surface: 'light' | 'dark') =>
-    invoke<AppSettings>('set_overlay_surface', { surface }),
   mediaControl: (action: 'play_pause' | 'next' | 'prev') =>
     invoke<boolean>('media_control', { action }),
   mediaSeek: (positionMs: number, trackGeneration?: number) =>

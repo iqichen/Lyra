@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Check, ChevronDown, FolderOpen, RefreshCw, Volume2 } from 'lucide-react'
 import type { Stage } from './useStage'
 
@@ -7,24 +8,49 @@ type SelectProps = {
   value: string
   options: { id: string; label: string }[]
   disabled?: boolean
-  up?: boolean
   active?: boolean
   openMenu: string | null
   setOpenMenu: (label: string | null) => void
   onChange: (id: string) => void
 }
 
-function GlassSelect({ label, value, options, disabled, up, active, openMenu, setOpenMenu, onChange }: SelectProps) {
+function GlassSelect({ label, value, options, disabled, active, openMenu, setOpenMenu, onChange }: SelectProps) {
   const open = openMenu === label && !disabled
   const selected = options.find((option) => option.id === value) ?? options[0]
   const menu = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
+  const [box, setBox] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null)
 
   useLayoutEffect(() => {
-    if (!open || !menu.current) return
-    menu.current.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' })
-    menu.current.scrollIntoView({ block: 'nearest' })
+    if (!open || !trigger.current) {
+      setBox(null)
+      return
+    }
+    const rect = trigger.current.getBoundingClientRect()
+    const maxHeight = Math.max(96, Math.min(200, window.innerHeight - rect.bottom - 16))
+    setBox({ left: rect.left, top: rect.bottom + 4, width: rect.width, maxHeight })
   }, [open])
+
+  useLayoutEffect(() => {
+    if (!open || !box || !menu.current) return
+    menu.current.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' })
+  }, [open, box])
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null
+      if (trigger.current?.contains(target) || menu.current?.contains(target)) return
+      setOpenMenu(null)
+    }
+    const onResize = () => setOpenMenu(null)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('resize', onResize)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('resize', onResize)
+    }
+  }, [open, setOpenMenu])
 
   return (
     <div className="grid grid-cols-[62px_minmax(0,1fr)] items-center gap-2.5">
@@ -37,12 +63,7 @@ function GlassSelect({ label, value, options, disabled, up, active, openMenu, se
           />
         )}
       </span>
-      <div
-        className="relative"
-        onBlur={(e) => {
-          if (open && !e.currentTarget.contains(e.relatedTarget)) setOpenMenu(null)
-        }}
-      >
+      <div className="relative">
         <button
           ref={trigger}
           aria-label={label + ' ' + selected.label}
@@ -56,12 +77,14 @@ function GlassSelect({ label, value, options, disabled, up, active, openMenu, se
           <span className="truncate">{selected.label}</span>
           <ChevronDown size={13} className={`shrink-0 transition-transform duration-150 ${open ? 'rotate-180' : ''}`} />
         </button>
-        {open && (
+        {open && box && createPortal(
           <div
             ref={menu}
+            data-panel=""
             role="listbox"
             aria-label={label}
-            className={`absolute left-0 right-0 z-30 rounded-xl border border-white/[0.11] bg-[#0D101B]/95 backdrop-blur-2xl shadow-[0_14px_36px_rgba(0,0,0,0.55)] p-1 max-h-48 overflow-y-auto lyra-scroll ${up ? 'bottom-full mb-1' : 'top-full mt-1'}`}
+            style={{ left: box.left, top: box.top, width: box.width, maxHeight: box.maxHeight }}
+            className="fixed z-50 rounded-xl border border-white/[0.11] bg-[#0D101B]/95 backdrop-blur-2xl shadow-[0_14px_36px_rgba(0,0,0,0.55)] p-1 overflow-y-auto lyra-scroll"
           >
             {options.map((option) => (
               <button
@@ -80,7 +103,8 @@ function GlassSelect({ label, value, options, disabled, up, active, openMenu, se
                 {option === selected && <Check size={13} className="shrink-0" />}
               </button>
             ))}
-          </div>
+          </div>,
+          document.body,
         )}
       </div>
     </div>
@@ -109,7 +133,7 @@ export function EnginePopover({ stage }: { stage: Stage }) {
       aria-label="音频引擎与歌词设置"
       className="panel absolute top-full right-0 w-[368px] max-w-[calc(100vw-24px)] max-h-[calc(100vh-148px)] flex flex-col text-left whitespace-normal"
     >
-      <div className="panel-scroll lyra-scroll space-y-4">
+      <div className="panel-scroll lyra-scroll space-y-4" onScroll={() => openMenu && setOpenMenu(null)}>
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <h3 className={heading}>音频设备</h3>
@@ -149,7 +173,6 @@ export function EnginePopover({ stage }: { stage: Stage }) {
           <GlassSelect
             {...menu}
             label="伴奏桥"
-            up
             active={!!t?.bgmActive}
             disabled={speakerMode}
             value={s.bgmDevice ?? ''}
@@ -172,7 +195,6 @@ export function EnginePopover({ stage }: { stage: Stage }) {
           <GlassSelect
             {...menu}
             label="字体"
-            up
             value={s.lyricFont}
             options={fonts.length ? fonts : [{ id: '', label: 'fonts/ · 系统默认' }]}
             onChange={(id) => api.setLyricFont(id).catch(report)}

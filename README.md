@@ -1,4 +1,4 @@
-# Lyra v1.1.0
+# Lyra v1.1.1
 
 Lyra 是配合 **QQ 音乐桌面端** 使用的 Windows 影院级 K 歌主舞台与超低延迟人声返听应用（Tauri 2 · Rust + React）。首次使用请参阅[配置指南](./SETUP.md)，完成音频设备、VB-Cable 与 QQ 音乐设置。
 
