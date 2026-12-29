@@ -67,12 +67,16 @@ export interface AppSettings {
 }
 
 export interface AudioDeviceInfo {
+  id: string
+  kind: 'microphone' | 'headphones' | 'speaker' | 'cable' | 'other'
   name: string
   isDefault: boolean
   isInput: boolean
 }
 
 export interface AudioTelemetry {
+  sessionId: number
+  bridgeReconnecting: boolean
   outputFormat: string
   bgmFormat: string
   feedbackLimited: boolean

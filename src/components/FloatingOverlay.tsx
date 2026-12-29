@@ -4,7 +4,8 @@ import { api } from '../api'
 import { useLyricFont } from '../fonts'
 import { useActiveLineIndex, useLyricSession } from '../lyricSync'
 import { getLyricColorPreset, type LyricTonePalette, type SurfaceTone } from '../lyricTheme'
-import type { PlaybackState } from '../types'
+import type { AudioTelemetry, PlaybackState } from '../types'
+import { controlPlayback } from '../media'
 import { LyricSweep } from './LyricSweep'
 
 const MAX_LINE_WIDTH_PX = 740
@@ -69,6 +70,15 @@ const SubLine = React.memo(function SubLine({
 })
 
 export function FloatingOverlay() {
+  const [indicators, setIndicators] = useState<AudioTelemetry | null>(null)
+  useEffect(() => {
+    let active = true
+    const sub = api.onAudioTelemetry(t => { if (active) setIndicators(t) })
+    return () => {
+      active = false
+      void sub.then(off => off()).catch(() => {})
+    }
+  }, [])
   const [hovered, setHovered] = useState(false)
   const [badgeText, setBadgeText] = useState<string | null>(null)
   const [surface, setSurface] = useState<SurfaceTone>(readStoredSurface)
@@ -93,6 +103,7 @@ export function FloatingOverlay() {
     resyncWhenKtvActive: false,
     samePlayback: sameOverlayPlayback,
     onBootstrap: (b) => {
+      setIndicators(prev => prev ?? b.telemetry)
       prevLockRef.current = b.settings.clickThrough
     },
     onSettingsUpdate: (s) => {
@@ -104,6 +115,7 @@ export function FloatingOverlay() {
     },
   })
 
+  const live = ktvActive ? null : indicators
   const overlayVisible = !ktvActive && !(settings?.overlayHidden ?? false)
   useEffect(() => {
     clock.setActive(overlayVisible)
@@ -155,6 +167,12 @@ export function FloatingOverlay() {
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
       >
+        {(live?.recording || live?.monitorEnabled || live?.bridgeReconnecting) && (
+          <span role="status" style={{ top: showToolbar ? -22 : 4 }} className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/80 px-2.5 py-1 text-[11px] text-rose-200">
+            {[live.recording && '● 录音中', live.monitorEnabled && (live.feedbackLimited ? '疑似啸叫 · 已降音' : '人声已开启'),
+              live.bridgeReconnecting && '伴奏重连中'].filter(Boolean).join(' · ')}
+          </span>
+        )}
         {/* Top hover-only slim pure-icon toolbar */}
         <div
           className={`mb-2 overlay-toolbar rounded-full px-2 py-1 flex items-center gap-0.5 transition-all duration-150 ${
@@ -167,7 +185,7 @@ export function FloatingOverlay() {
             type="button"
             className="overlay-btn"
             title="上一首"
-            onClick={() => api.mediaControl('prev')}
+            onClick={() => controlPlayback(api.mediaControl, 'prev', flashBadge)}
           >
             <SkipBack strokeWidth={1.65} size={13} />
           </button>
@@ -175,7 +193,7 @@ export function FloatingOverlay() {
             type="button"
             className="overlay-btn"
             title={playback?.isPlaying ? '暂停' : '播放'}
-            onClick={() => api.mediaControl('play_pause')}
+            onClick={() => controlPlayback(api.mediaControl, 'play_pause', flashBadge)}
           >
             {playback?.isPlaying ? (
               <Pause strokeWidth={1.75} size={13} />
@@ -187,7 +205,7 @@ export function FloatingOverlay() {
             type="button"
             className="overlay-btn"
             title="下一首"
-            onClick={() => api.mediaControl('next')}
+            onClick={() => controlPlayback(api.mediaControl, 'next', flashBadge)}
           >
             <SkipForward strokeWidth={1.65} size={13} />
           </button>

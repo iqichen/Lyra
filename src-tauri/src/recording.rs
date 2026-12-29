@@ -189,7 +189,7 @@ impl Wav {
             if self.size > u32::MAX - 36 - count {
                 return Err(io::Error::other("WAV 已达 4 GB 上限"));
             }
-            for pair in bytes[..n * 4].chunks_exact_mut(4) {
+            for pair in bytes[..n * 4].as_chunks_mut::<4>().0 {
                 let [l, r] = consumer.try_pop().unwrap();
                 pair[..2].copy_from_slice(&l.to_le_bytes());
                 pair[2..].copy_from_slice(&r.to_le_bytes());

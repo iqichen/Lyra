@@ -24,7 +24,7 @@ pub fn resolve_fonts_dir() -> PathBuf {
             .unwrap_or_else(|| Path::new("."))
             .join("fonts");
         let _ = fs::create_dir_all(&dev_dir);
-        return dev_dir;
+        dev_dir
     }
 
     #[cfg(not(debug_assertions))]
@@ -162,7 +162,7 @@ impl FontRegistry {
                     continue;
                 };
                 let size = meta.len();
-                if size < 128 || size > MAX_FONT_FILE_BYTES {
+                if !(128..=MAX_FONT_FILE_BYTES).contains(&size) {
                     continue;
                 }
                 let ext = path

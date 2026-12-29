@@ -4,6 +4,7 @@ mod backing;
 mod calibration;
 mod catalog;
 mod dsp;
+mod events;
 mod fonts;
 mod lyrics;
 mod models;
@@ -24,13 +25,12 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WindowEvent};
 
 use crate::audio::VocalAudioEngine;
 use crate::fonts::FontRegistry;
-use crate::lyrics::{load_lyrics_for_track_cancelable, spawn_lyrics_dir_watcher};
 use crate::models::{
     AppSettings, AudioDeviceInfo, AudioTelemetry, FontOption, LyricsPayload, MediaSnapshot,
     PlaybackState, VocalParams,
 };
 use crate::settings::{flush_settings, load_settings, save_settings};
-use crate::smtc::{CoverReady, CoverStore, SmtcTracker};
+use crate::smtc::{CoverReady, CoverStore};
 
 // Lock-free statics for ultra-fast WH_MOUSE_LL middle-click hit testing (zero mutexes in hook!)
 static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -346,8 +346,10 @@ fn exit_ktv_impl(app: &AppHandle, state: &AppState) {
         save_settings(&s);
         s.clone()
     };
+    let _ = state.audio.set_monitor(false, 0);
     state.audio.update_params(&updated_settings.vocal);
     state.audio.stop_async();
+    let _ = app.emit_to("overlay", "lyra://audio-telemetry", AudioTelemetry::default());
 
     if let Some(stage) = app.get_webview_window("stage") {
         let _ = stage.hide();
@@ -636,6 +638,7 @@ async fn set_speaker_route(
             s.vocal.monitor_enabled = false;
             s.clone()
         };
+        shared.audio.set_monitor(false, 0)?;
         shared.audio.update_params(&mix.vocal);
         emit_settings(&app, &mix);
         let external = output.is_some();
@@ -711,23 +714,24 @@ async fn restart_audio_devices(
     emit_settings(&app, &updated);
 
     let audio = state.audio.clone();
+    audio.set_monitor(false, 0)?;
     audio.update_params(&updated.vocal);
     let ktv_on = state.ktv_active.load(Ordering::Relaxed);
 
     let telemetry = tauri::async_runtime::spawn_blocking(move || {
         if ktv_on {
-            let _ = audio.start_with_timeout(
+            audio.start_with_timeout(
                 updated.input_device.as_deref(),
                 updated.output_device.as_deref(),
                 updated.bgm_device.as_deref(),
                 updated.exclusive_mode,
                 Duration::from_secs(4),
-            );
+            )?;
         }
-        audio.telemetry()
+        Ok::<_, String>(audio.telemetry())
     })
     .await
-    .map_err(|e| format!("{error_context}: {e}"))?;
+    .map_err(|e| format!("{error_context}: {e}"))??;
 
     let _ = app.emit_to("stage", "lyra://audio-telemetry", &telemetry);
     Ok(telemetry)
@@ -742,9 +746,8 @@ fn set_vocal_params(
 ) -> AppSettings {
     let updated = {
         let mut s = state.settings.lock().unwrap();
-        let keep_monitor = s.vocal.monitor_enabled;
         s.vocal = params;
-        s.vocal.monitor_enabled = keep_monitor;
+        s.vocal.monitor_enabled = false;
         if let Some(p) = preset {
             s.vocal_preset = p;
         }
@@ -831,71 +834,16 @@ fn apply_vocal_preset(
 }
 
 #[tauri::command]
-async fn set_monitor_enabled(
-    app: AppHandle,
+fn set_monitor_enabled(
     state: State<'_, Arc<AppState>>,
     enabled: bool,
+    session_id: u64,
 ) -> Result<AudioTelemetry, String> {
-    let route = state.audio.telemetry();
-    if enabled && route.speaker_mode && !route.online {
-        return Err("外放设备不可用，请先重新切换输出".into());
+    if enabled && !state.ktv_active.load(Ordering::Acquire) {
+        return Err("主舞台已关闭".into());
     }
-    let updated = {
-        let mut s = state.settings.lock().unwrap();
-        if enabled && !state.ktv_active.load(Ordering::Acquire) {
-            return Err("主舞台已关闭".into());
-        }
-        s.vocal.monitor_enabled = enabled;
-        s.clone()
-    };
-    let audio = state.audio.clone();
-    let shared = Arc::clone(&state);
-    let start_res = tauri::async_runtime::spawn_blocking(move || -> Result<AudioTelemetry, String> {
-        let active = audio.telemetry();
-        if enabled && active.speaker_mode != route.speaker_mode {
-            return Err("输出已切换，请重新开麦".into());
-        }
-        if enabled && !active.online {
-            if active.speaker_mode {
-                return Err("外放设备不可用，请先重新切换输出".into());
-            }
-            audio.start_with_timeout(
-                updated.input_device.as_deref(),
-                updated.output_device.as_deref(),
-                updated.bgm_device.as_deref(),
-                updated.exclusive_mode,
-                Duration::from_secs(4),
-            )?;
-        }
-        let current = shared.settings.lock().unwrap();
-        if !shared.ktv_active.load(Ordering::Acquire) {
-            audio.stop_async();
-            return Err("主舞台已关闭".into());
-        }
-        audio.update_params(&current.vocal);
-        Ok(audio.telemetry())
-    })
-    .await
-    .map_err(|e| format!("切换耳返失败: {e}"))?;
-
-    match start_res {
-        Ok(telemetry) => {
-            emit_settings(&app, &state.settings.lock().unwrap().clone());
-            let _ = app.emit_to("stage", "lyra://audio-telemetry", &telemetry);
-            Ok(telemetry)
-        }
-        Err(err) => {
-            // Roll back monitor_enabled cleanly if device start failed
-            let rolled = {
-                let mut s = state.settings.lock().unwrap();
-                s.vocal.monitor_enabled = false;
-                s.clone()
-            };
-            state.audio.update_params(&rolled.vocal);
-            emit_settings(&app, &rolled);
-            Err(err)
-        }
-    }
+    state.audio.set_monitor(enabled, session_id)?;
+    Ok(state.audio.telemetry())
 }
 
 #[cfg(windows)]
@@ -985,307 +933,6 @@ fn spawn_middle_click_lock_hook(app: AppHandle, state: Arc<AppState>) {
                 DispatchMessageW(&msg);
             }
             let _ = UnhookWindowsHookEx(hook);
-        })
-        .ok();
-}
-
-fn spawn_background_loops(
-    app: AppHandle,
-    state: Arc<AppState>,
-    media_rx: mpsc::Receiver<MediaCommand>,
-) {
-    // Dedicated single lyrics worker thread with atomic MediaState generation-checked commits!
-    let (lyric_tx, lyric_rx) = mpsc::channel::<LyricJob>();
-    {
-        let app_l = app.clone();
-        let state_l = Arc::clone(&state);
-        std::thread::Builder::new()
-            .name("lyra-lyrics-worker".into())
-            .spawn(move || {
-                while let Ok(mut job) = lyric_rx.recv() {
-                    // Coalesce rapid track skips: always jump straight to the latest job
-                    while let Ok(newer) = lyric_rx.try_recv() {
-                        job = newer;
-                    }
-                    let target_gen = job.gen;
-                    let loaded = load_lyrics_for_track_cancelable(
-                        &job.track_key,
-                        target_gen,
-                        &job.title,
-                        &job.artist,
-                        &job.album,
-                        job.duration_ms,
-                        job.max_attempts,
-                        || state_l.active_track_gen.load(Ordering::Acquire) != target_gen,
-                    );
-
-                    let update = loaded.and_then(|payload| {
-                        state_l.media.lock().unwrap().commit_lyrics(payload)
-                    });
-                    if let Some(snap) = update {
-                        let _ = app_l.emit("lyra://lyrics", &snap);
-                    }
-                }
-            })
-            .ok();
-    }
-
-    // Zero-CPU Win32 watcher on QQMusicLyricNew: immediately loads newly cached QRC or late _qmts.qrc!
-    #[cfg(windows)]
-    {
-        let state_w = Arc::clone(&state);
-        let ltx_w = lyric_tx.clone();
-        spawn_lyrics_dir_watcher(move || {
-            let job = {
-                let media = state_w.media.lock().unwrap();
-                let pb = &media.playback;
-                let need_refresh = pb.connected
-                    && !pb.track_key.is_empty()
-                    && media
-                        .lyrics
-                        .as_ref()
-                        .map(|l| !l.has_translation)
-                        .unwrap_or(true);
-                if need_refresh {
-                    Some(LyricJob {
-                        gen: media.track_generation,
-                        track_key: pb.track_key.clone(),
-                        title: pb.title.clone(),
-                        artist: pb.artist.clone(),
-                        album: pb.album.clone(),
-                        duration_ms: pb.duration_ms,
-                        max_attempts: 1,
-                    })
-                } else {
-                    None
-                }
-            };
-            if let Some(j) = job {
-                let _ = ltx_w.send(j);
-            }
-        });
-    }
-
-    // Event-driven SMTC loop + coalesced media control/seek + smart change-based broadcasting
-    let app_smtc = app.clone();
-    let state_smtc = Arc::clone(&state);
-    let media_tx_wake = state.media_tx.clone();
-    let media_tx_cover = state.media_tx.clone();
-    std::thread::Builder::new()
-        .name("lyra-smtc-tracker".into())
-        .spawn(move || {
-            let wake_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-                let _ = media_tx_wake.send(MediaCommand::Wake);
-            });
-            let cover_cb: Arc<dyn Fn(CoverReady) + Send + Sync> = Arc::new(move |ready| {
-                let _ = media_tx_cover.send(MediaCommand::CoverReady(ready));
-            });
-
-            let mut tracker = SmtcTracker::new(wake_cb, cover_cb);
-            let mut poll_interval = Duration::from_millis(250);
-            let mut last_session_check = Instant::now() - Duration::from_secs(10);
-            let mut last_emit_instant = Instant::now() - Duration::from_secs(10);
-            let mut last_emitted: Option<PlaybackState> = None;
-
-            loop {
-                let mut had_command = false;
-                let mut pending_seek: Option<(i64, Option<u64>, Instant, mpsc::SyncSender<bool>)> =
-                    None;
-
-                let handle_cmd = |cmd: MediaCommand,
-                                  tracker: &mut SmtcTracker,
-                                  pending_seek: &mut Option<(
-                    i64,
-                    Option<u64>,
-                    Instant,
-                    mpsc::SyncSender<bool>,
-                )>,
-                                  had_command: &mut bool| {
-                    match cmd {
-                        MediaCommand::Wake => {}
-                        MediaCommand::Control(action, reply) => {
-                            let ok = tracker.media_control(&action);
-                            let _ = reply.send(ok);
-                            *had_command = true;
-                        }
-                        MediaCommand::Seek {
-                            position_ms,
-                            track_generation,
-                            deadline,
-                            reply,
-                        } => {
-                            // Coalesce burst seeks: cancel superseded earlier seek cleanly
-                            if let Some((_, _, _, old_reply)) =
-                                pending_seek.replace((position_ms, track_generation, deadline, reply))
-                            {
-                                let _ = old_reply.send(false);
-                            }
-                            *had_command = true;
-                        }
-                        MediaCommand::CoverReady(ready) => {
-                            // Publish via the normal poll only. Timestamp and position
-                            // must always be sampled together, even for artwork-only updates.
-                            if tracker.note_cover_committed(
-                                ready.track_generation, &ready.track_key, ready.asset.id.clone(), ready.hash,
-                            ) {
-                                state_smtc.cover.insert(ready.asset);
-                            }
-                        }
-                    }
-                };
-
-                match media_rx.recv_timeout(poll_interval) {
-                    Ok(cmd) => {
-                        handle_cmd(cmd, &mut tracker, &mut pending_seek, &mut had_command);
-                        // Brief 15ms coalescing window for WinRT event bursts (Media + Playback + Timeline)
-                        let until = Instant::now() + Duration::from_millis(15);
-                        while let Some(wait) = until.checked_duration_since(Instant::now()) {
-                            let Ok(more) = media_rx.recv_timeout(wait) else { break };
-                            handle_cmd(more, &mut tracker, &mut pending_seek, &mut had_command);
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-
-                if let Some((pos_ms, exp_gen, deadline, reply)) = pending_seek.take() {
-                    let ok = if Instant::now() <= deadline {
-                        tracker.seek_ms(pos_ms, exp_gen)
-                    } else {
-                        false
-                    };
-                    let _ = reply.send(ok);
-                }
-
-                let force_sessions = last_session_check.elapsed() >= Duration::from_secs(4);
-                if force_sessions {
-                    last_session_check = Instant::now();
-                }
-
-                let step = tracker.poll(force_sessions);
-                let mut pb = step.playback;
-                let mut relabeled = None;
-                let mut enqueue_lyrics: Option<LyricJob> = None;
-
-                // Determine whether playback state materially changed or needs 1Hz drift calibration
-                let should_emit_playback = match &last_emitted {
-                    None => true,
-                    Some(prev) => {
-                        step.connected_changed
-                            || step.track_changed
-                            || step.album_updated
-                            || step.duration_confirmed
-                            || step.seek_or_loop_jump
-                            || had_command
-                            || prev.connected != pb.connected
-                            || prev.is_playing != pb.is_playing
-                            || prev.can_seek != pb.can_seek
-                            || prev.track_generation != pb.track_generation
-                            || prev.cover_id != pb.cover_id
-                            || prev.duration_ms != pb.duration_ms
-                            || prev.title != pb.title
-                            || prev.artist != pb.artist
-                            || prev.album != pb.album
-                            || prev.details != pb.details
-                            || prev.playback_rate != pb.playback_rate
-                            || (pb.is_playing && {
-                                let elapsed = last_emit_instant.elapsed().as_millis() as i64;
-                                let predicted = prev.position_ms + (elapsed as f64 * prev.playback_rate).round() as i64;
-                                elapsed >= 1_000 || (pb.position_ms - predicted).abs() > 350
-                            })
-                    }
-                };
-
-                // Atomic MediaState update under a single lock!
-                {
-                    let mut media = state_smtc.media.lock().unwrap();
-                    if step.track_changed {
-                        state_smtc
-                            .active_track_gen
-                            .store(pb.track_generation, Ordering::Release);
-                        media.track_generation = pb.track_generation;
-                        media.lyrics = None;
-                        if pb.connected && !pb.track_key.is_empty() {
-                            enqueue_lyrics = Some(LyricJob {
-                                gen: pb.track_generation,
-                                track_key: pb.track_key.clone(),
-                                title: pb.title.clone(),
-                                artist: pb.artist.clone(),
-                                album: pb.album.clone(),
-                                duration_ms: pb.duration_ms,
-                                max_attempts: 8,
-                            });
-                        }
-                    } else if (step.album_updated || step.duration_confirmed)
-                        && pb.connected
-                        && !pb.track_key.is_empty()
-                    {
-                        // Keep already displayed lyrics while the refined search runs.
-                        // Republish even if all line counts are identical.
-                        if step.album_updated {
-                            if let Some(current) = media.lyrics.as_mut() {
-                                current.track_key.clone_from(&pb.track_key);
-                                current.album.clone_from(&pb.album);
-                            }
-                        }
-                        enqueue_lyrics = Some(LyricJob {
-                            gen: pb.track_generation,
-                            track_key: pb.track_key.clone(),
-                            title: pb.title.clone(),
-                            artist: pb.artist.clone(),
-                            album: pb.album.clone(),
-                            duration_ms: pb.duration_ms,
-                            max_attempts: 2,
-                        });
-                    }
-
-                    if should_emit_playback || step.track_changed {
-                        media.revision = media.revision.wrapping_add(1);
-                    }
-                    pb.revision = media.revision;
-                    media.playback = pb.clone();
-                    if step.album_updated && media.lyrics.is_some() {
-                        relabeled = Some(media.snapshot());
-                    }
-                }
-
-                if should_emit_playback {
-                    last_emitted = Some(pb.clone());
-                    last_emit_instant = Instant::now();
-                    let _ = app_smtc.emit("lyra://playback", &pb);
-                }
-                if let Some(snap) = relabeled {
-                    let _ = app_smtc.emit("lyra://lyrics", &snap);
-                }
-                if let Some(job) = enqueue_lyrics {
-                    let _ = lyric_tx.send(job);
-                }
-
-                // Event-driven low-power fallback cadence (WinRT events wake immediately in ~15ms!)
-                poll_interval = if !pb.connected {
-                    Duration::from_millis(4_000)
-                } else if step.has_pending_cover_check || had_command {
-                    Duration::from_millis(350)
-                } else if pb.is_playing {
-                    Duration::from_millis(1_000)
-                } else {
-                    Duration::from_millis(3_000)
-                };
-            }
-        })
-        .ok();
-
-    // Audio telemetry loop: targeted ONLY to KTV stage window (zero wasted traffic to Overlay)
-    std::thread::Builder::new()
-        .name("lyra-telemetry-loop".into())
-        .spawn(move || loop {
-            if state.ktv_active.load(Ordering::Relaxed) {
-                let t = state.audio.telemetry();
-                let _ = app.emit_to("stage", "lyra://audio-telemetry", &t);
-                std::thread::sleep(Duration::from_millis(45));
-            } else {
-                std::thread::sleep(Duration::from_millis(250));
-            }
         })
         .ok();
 }
@@ -1579,7 +1226,7 @@ pub fn run() {
 
             #[cfg(windows)]
             spawn_middle_click_lock_hook(handle.clone(), Arc::clone(&state_for_setup));
-            spawn_background_loops(handle, state_for_setup, media_rx);
+            events::spawn_background_loops(handle, state_for_setup, media_rx);
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -1588,13 +1235,32 @@ pub fn run() {
 
 #[cfg(test)]
 mod media_tests {
+    use crate::{lyrics::load_lyrics_for_track_cancelable, smtc::SmtcTracker};
     use super::*;
+
+    #[test]
+    #[ignore = "reads the current QQ Music SMTC session and local lyric cache without changing playback"]
+    fn live_media_snapshot() {
+        let mut tracker = SmtcTracker::new(Arc::new(|| {}), Arc::new(|_| {}));
+        let pb = tracker.poll(true).playback;
+        assert!(pb.connected && !pb.title.is_empty(), "QQ Music session unavailable");
+        let job = LyricJob { gen: pb.track_generation, track_key: pb.track_key, title: pb.title,
+            artist: pb.artist, album: pb.album, duration_ms: pb.duration_ms, max_attempts: 2 };
+        let lyrics = load_lyrics_for_track_cancelable(&job, || false);
+        eprintln!("SMTC playing={} seek={} duration={}ms, local lyric lines={}, timed words={}",
+            pb.is_playing, pb.can_seek, pb.duration_ms, lyrics.as_ref().map_or(0, |l| l.lines.len()),
+            lyrics.as_ref().map_or(0, |l| l.lines.iter().map(|line| line.words.len()).sum::<usize>()));
+        if let Some(l) = lyrics {
+            assert_eq!(l.track_key, job.track_key);
+            assert_eq!(l.track_generation, job.gen);
+            assert!(!l.lines.is_empty());
+        }
+    }
 
     #[test]
     fn late_album_and_same_length_corrections_keep_the_latest_key() {
         let mut state = MediaState::default();
-        let mut payload = LyricsPayload::default();
-        payload.track_key = smtc::make_track_key("Title", "Artist", "");
+        let mut payload = LyricsPayload { track_key: smtc::make_track_key("Title", "Artist", ""), ..Default::default() };
         state.playback.track_key.clone_from(&payload.track_key);
         assert!(state.commit_lyrics(payload.clone()).is_some());
         let old = payload.clone();

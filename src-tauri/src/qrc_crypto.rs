@@ -129,13 +129,13 @@ pub fn make_subkeys(key8: &[u8; 8]) -> [u32; 32] {
 
         let mut sk0 = 0u32;
         let mut sk1 = 0u32;
-        for i in 0..24 {
-            if (c & (0x8000_0000u32 >> ((PC2[i] - 1) & 31))) != 0 {
+        for (i, &p) in PC2.iter().enumerate().take(24) {
+            if (c & (0x8000_0000u32 >> ((p - 1) & 31))) != 0 {
                 sk0 |= 0x8000_0000u32 >> i;
             }
         }
-        for i in 24..48 {
-            if (d & (0x8000_0000u32 >> ((PC2[i] - 28) & 31))) != 0 {
+        for (i, &p) in PC2.iter().enumerate().skip(24) {
+            if (d & (0x8000_0000u32 >> ((p - 28) & 31))) != 0 {
                 sk1 |= 0x8000_0000u32 >> (i - 24);
             }
         }
@@ -151,8 +151,7 @@ pub fn des_block(buf: &mut [u8], off: usize, subs: &[u32; 32], decrypt: bool) {
     let mut l = 0u32;
     let mut r = 0u32;
 
-    for i in 0..64 {
-        let p = IP[i];
+    for (i, &p) in IP.iter().enumerate() {
         let src = if p > 32 { w1 } else { w0 };
         if (src & (0x8000_0000u32 >> ((p - 1) & 31))) != 0 {
             if i < 32 {
@@ -167,8 +166,7 @@ pub fn des_block(buf: &mut [u8], off: usize, subs: &[u32; 32], decrypt: bool) {
         let round = if decrypt { 15 - step } else { step };
         let mut e0 = 0u32;
         let mut e1 = 0u32;
-        for i in 0..48 {
-            let p = E_TABLE[i];
+        for (i, &p) in E_TABLE.iter().enumerate() {
             if (r & (0x8000_0000u32 >> ((p - 1) & 31))) != 0 {
                 if i < 24 {
                     e0 |= 0x8000_0000u32 >> i;
@@ -191,8 +189,8 @@ pub fn des_block(buf: &mut [u8], off: usize, subs: &[u32; 32], decrypt: bool) {
         s |= sb_nibble(448 + ((e1 >> 8) & 0x3F) as usize);
 
         let mut f = 0u32;
-        for i in 0..32 {
-            if (s & (0x8000_0000u32 >> ((P_TABLE[i] - 1) & 31))) != 0 {
+        for (i, &p) in P_TABLE.iter().enumerate() {
+            if (s & (0x8000_0000u32 >> ((p - 1) & 31))) != 0 {
                 f |= 0x8000_0000u32 >> i;
             }
         }
@@ -205,8 +203,7 @@ pub fn des_block(buf: &mut [u8], off: usize, subs: &[u32; 32], decrypt: bool) {
 
     let mut o0 = 0u32;
     let mut o1 = 0u32;
-    for i in 0..64 {
-        let p = FP[i];
+    for (i, &p) in FP.iter().enumerate() {
         let src = if p > 32 { r } else { l };
         if (src & (0x8000_0000u32 >> ((p - 1) & 31))) != 0 {
             if i < 32 {
@@ -254,10 +251,10 @@ pub fn try_decrypt_qrc(raw: &[u8]) -> Option<String> {
 
     let plen = raw.len() - 11;
     let mut pay = vec![0u8; plen];
-    for i in 0..plen {
+    for (i, byte) in pay.iter_mut().enumerate() {
         let pos = i + 11;
         let idx = (pos.wrapping_mul(pos).wrapping_add(0x1b)) as u8 as usize;
-        pay[i] = raw[pos] ^ LAYER1_TABLE[idx];
+        *byte = raw[pos] ^ LAYER1_TABLE[idx];
     }
 
     let sk1 = make_subkeys(b"!@#)(*$%");

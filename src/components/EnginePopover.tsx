@@ -2,12 +2,15 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, FolderOpen, RefreshCw, Volume2 } from 'lucide-react'
 import { getLyricColorPreset, LYRIC_COLOR_PRESETS } from '../lyricTheme'
+import { resolveDevice } from '../devices'
+import type { AudioDeviceInfo } from '../types'
 import type { Stage } from './useStage'
 
 type SelectProps = {
   label: string
   value: string
   options: { id: string; label: string }[]
+  placeholder?: string
   disabled?: boolean
   active?: boolean
   openMenu: string | null
@@ -15,9 +18,9 @@ type SelectProps = {
   onChange: (id: string) => void
 }
 
-function GlassSelect({ label, value, options, disabled, active, openMenu, setOpenMenu, onChange }: SelectProps) {
+function GlassSelect({ label, value, options, placeholder, disabled, active, openMenu, setOpenMenu, onChange }: SelectProps) {
   const open = openMenu === label && !disabled
-  const selected = options.find((option) => option.id === value) ?? options[0]
+  const selected = options.find((option) => option.id === value) ?? { id: value, label: placeholder ?? '已离线，请重新选择' }
   const menu = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const [box, setBox] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null)
@@ -28,7 +31,7 @@ function GlassSelect({ label, value, options, disabled, active, openMenu, setOpe
       return
     }
     const rect = trigger.current.getBoundingClientRect()
-    const maxHeight = Math.max(96, Math.min(200, window.innerHeight - rect.bottom - 16))
+    const maxHeight = Math.max(48, Math.min(200, window.innerHeight - rect.bottom - 12))
     setBox({ left: rect.left, top: rect.bottom + 4, width: rect.width, maxHeight })
   }, [open])
 
@@ -44,11 +47,19 @@ function GlassSelect({ label, value, options, disabled, active, openMenu, setOpe
       if (trigger.current?.contains(target) || menu.current?.contains(target)) return
       setOpenMenu(null)
     }
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return
+      event.preventDefault()
+      setOpenMenu(null)
+      trigger.current?.focus({ preventScroll: true })
+    }
+    document.addEventListener('keydown', onEscape)
     const onResize = () => setOpenMenu(null)
     document.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('resize', onResize)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onEscape)
       window.removeEventListener('resize', onResize)
     }
   }, [open, setOpenMenu])
@@ -115,19 +126,28 @@ function GlassSelect({ label, value, options, disabled, active, openMenu, setOpe
 const action = 'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-white/60 hover:text-white hover:bg-white/[0.08] transition-colors'
 const folder = 'flex items-center justify-center gap-1.5 h-8 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-xs text-white/75 hover:text-white transition-colors'
 const heading = 'text-[11px] tracking-wider text-white/40'
-const deviceOption = ({ name }: { name: string }) => ({ id: name, label: name })
-const systemDefault = { id: '', label: '系统默认' }
+const deviceOption = ({ id, name }: AudioDeviceInfo) => ({ id, label: name })
+const deviceValue = (list: AudioDeviceInfo[], saved: string | null) =>
+  resolveDevice(list, saved)?.id ?? saved ?? ''
+function autoOption(list: AudioDeviceInfo[], actual?: string) {
+  const name = actual || list.find(d => d.isDefault)?.name || list[0]?.name
+  return { id: '', label: name ? '自动 · ' + name : '自动 · 暂无可用设备' }
+}
 
 export function EnginePopover({ stage }: { stage: Stage }) {
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const menu = { openMenu, setOpenMenu }
   const {
     api, settings: s, telemetry: t, inputDevices, outputDevices, fonts, speakerMode,
-    setTelemetry, showToast, monitorOn, micSilent, speakerDevices,
+    changeDevice, showToast, monitorOn, micSilent, speakerDevices, backingDevices,
   } = stage
   if (!s) return null
   const report = (e: unknown) => showToast(String(e))
-  const warnings = [t?.error, t?.clipping && '声音过载，请降低增益', monitorOn && micSilent && '麦克风暂无输入信号'].filter(Boolean)
+  const editing = stage.switching || !!t?.recording
+  const locked = speakerMode || editing
+  const checkDefault = !speakerMode && t?.bgmActive && outputDevices.some(d => d.name === t.activeOutput && !d.isDefault)
+  const warnings = [t?.error, checkDefault && '耳机不是系统默认输出，开启 Windows 侦听时伴奏可能同时从其他设备播放', t?.bridgeReconnecting && '伴奏桥重连中',
+    t?.recording && '请先停止录音再切换设备', t?.clipping && '声音过载，请降低增益', monitorOn && micSilent && '麦克风暂无输入信号'].filter(Boolean)
   return (
     <section
       role="dialog"
@@ -139,10 +159,10 @@ export function EnginePopover({ stage }: { stage: Stage }) {
           <div className="flex items-center justify-between">
             <h3 className={heading}>音频设备</h3>
             <div className="flex gap-1">
-              <button className={action} onClick={() => stage.refreshDevices().catch(report)}>
+              <button className={action} disabled={stage.switching} onClick={() => stage.refreshDevices().catch(report)}>
                 <RefreshCw size={12} />刷新
               </button>
-              <button className={action} onClick={stage.handleTestTone}>
+              <button className={action} disabled={!t?.online || stage.switching} onClick={stage.handleTestTone}>
                 <Volume2 size={12} />{speakerMode ? '测试外放' : '测试耳机'}
               </button>
             </div>
@@ -150,23 +170,24 @@ export function EnginePopover({ stage }: { stage: Stage }) {
           <GlassSelect
             {...menu}
             label="麦克风"
-            disabled={speakerMode}
-            value={s.inputDevice ?? ''}
-            options={[systemDefault, ...inputDevices.map(deviceOption)]}
-            onChange={(id) => api.setAudioDevices(id || null, s.outputDevice).then(setTelemetry).catch(report)}
+            disabled={locked}
+            value={deviceValue(inputDevices, s.inputDevice)}
+            options={[autoOption(inputDevices, !s.inputDevice && t?.online ? t.activeInput : undefined), ...inputDevices.map(deviceOption)]}
+            onChange={(id) => changeDevice(() => api.setAudioDevices(id || null, s.outputDevice))}
           />
           <GlassSelect
             {...menu}
             label="耳机"
-            disabled={speakerMode}
-            value={s.outputDevice ?? ''}
-            options={[systemDefault, ...outputDevices.map(deviceOption)]}
-            onChange={(id) => api.setAudioDevices(s.inputDevice, id || null).then(setTelemetry).catch(report)}
+            disabled={locked}
+            value={deviceValue(outputDevices, s.outputDevice)}
+            options={[autoOption(outputDevices.filter(d => d.kind === 'headphones'), !s.outputDevice && !speakerMode && t?.online ? t.activeOutput : undefined), ...outputDevices.map(deviceOption)]}
+            onChange={(id) => changeDevice(() => api.setAudioDevices(s.inputDevice, id || null))}
           />
           <GlassSelect
             {...menu}
             label="外放"
-            disabled={speakerMode || stage.switching || !speakerDevices.length}
+            disabled={(speakerMode && !!t?.online) || editing || !speakerDevices.length}
+            placeholder={stage.missingSpeaker ? '上次设备离线，请重新选择' : '请选择外放设备'}
             value={stage.speakerTarget}
             options={speakerDevices.length ? speakerDevices.map(deviceOption) : [{ id: '', label: '暂无可用设备' }]}
             onChange={stage.setSpeakerChoice}
@@ -175,11 +196,18 @@ export function EnginePopover({ stage }: { stage: Stage }) {
             {...menu}
             label="伴奏桥"
             active={!!t?.bgmActive}
-            disabled={speakerMode}
-            value={s.bgmDevice ?? ''}
-            options={[{ id: '', label: '自动选择 VB-Cable' }, ...inputDevices.map(deviceOption)]}
-            onChange={(id) => api.setBgmDevice(id || null).then(setTelemetry).catch(report)}
+            disabled={locked}
+            value={deviceValue(backingDevices, s.bgmDevice)}
+            options={[autoOption(backingDevices, !s.bgmDevice && t?.bgmActive ? t.activeBgm : undefined), ...backingDevices.map(deviceOption)]}
+            onChange={(id) => changeDevice(() => api.setBgmDevice(id || null))}
           />
+          {t?.online && (
+            <div className="text-[11px] leading-relaxed text-white/55">
+              <p className="truncate" title={t.activeOutput}>{speakerMode ? '外放' : '耳机'} · {t.activeOutput}</p>
+              <p>{t.exclusiveActive ? '双独占' : '兼容模式'} · {t.outputRate / 1000} kHz · {t.outputFormat}
+                {t.bgmActive ? ' · 伴奏 ' + t.bgmFormat : ' · 伴奏未桥接'}</p>
+            </div>
+          )}
           {!!warnings.length && (
             <p className="rounded-xl bg-amber-300/[0.07] px-3 py-2 text-[11px] text-amber-200/85 break-words">
               {warnings.join(' · ')}

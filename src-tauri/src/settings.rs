@@ -20,7 +20,7 @@ pub fn load_settings() -> AppSettings {
 }
 
 fn read_settings(path: &std::path::Path) -> AppSettings {
-    if let Ok(content) = fs::read_to_string(&path) {
+    if let Ok(content) = fs::read_to_string(path) {
         if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&content) {
             // Safety: never auto-enable live headphone monitoring on cold start.
             parsed.vocal.monitor_enabled = false;
@@ -73,16 +73,14 @@ fn write_to(dir: &std::path::Path, settings: &AppSettings) {
     };
     let tmp = dir.join("settings.json.tmp");
     let dst = dir.join("settings.json");
-    if fs::write(&tmp, &json).is_ok() {
-        if fs::rename(&tmp, &dst).is_err() {
-            let _ = fs::write(&dst, &json);
-            let _ = fs::remove_file(&tmp);
-        }
+    if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, &dst).is_err() {
+        let _ = fs::write(&dst, &json);
+        let _ = fs::remove_file(&tmp);
     }
 }
 
 enum SaveCmd {
-    Schedule(AppSettings),
+    Schedule(Box<AppSettings>),
     Flush(mpsc::Sender<()>),
 }
 
@@ -121,7 +119,7 @@ fn save_tx() -> &'static mpsc::Sender<SaveCmd> {
 
                     if let Some(c) = cmd {
                         match c {
-                            SaveCmd::Schedule(s) => pending = Some(s),
+                            SaveCmd::Schedule(s) => pending = Some(*s),
                             SaveCmd::Flush(reply) => {
                                 if let Some(s) = pending.take() {
                                     write_atomic(&s);
@@ -139,7 +137,7 @@ fn save_tx() -> &'static mpsc::Sender<SaveCmd> {
 
 /// Non-blocking 350ms debounced atomic save (dragging sliders/windows never stalls on disk I/O).
 pub fn save_settings(settings: &AppSettings) {
-    let _ = save_tx().send(SaveCmd::Schedule(settings.clone()));
+    let _ = save_tx().send(SaveCmd::Schedule(Box::new(settings.clone())));
 }
 
 /// Flushes any pending debounced settings to disk before exiting.

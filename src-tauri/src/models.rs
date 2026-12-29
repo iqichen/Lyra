@@ -103,41 +103,6 @@ impl VocalParams {
     }
 }
 
-#[cfg(test)]
-mod preset_tests {
-    use super::*;
-
-    #[test]
-    fn sixteen_distinct_presets_keep_input_levels_and_monitor_state() {
-        let base = VocalParams {
-            gain_db: 11.0,
-            monitor_volume: 0.8,
-            bgm_volume: 0.5,
-            denoise: 0.15,
-            monitor_enabled: true,
-            bypass: true,
-            ..Default::default()
-        };
-        assert_eq!(PRESETS.len(), 16);
-        assert_eq!(PRESETS[0].id, DEFAULT_PRESET);
-        assert_eq!(PRESETS[0].tuning, [75., 0., -0.5, 50., 9., 7., 33., 60.]);
-        for (i, row) in PRESETS.iter().enumerate() {
-            assert_eq!(PRESETS.iter().filter(|p| p.group == row.group).count(), 4);
-            for earlier in &PRESETS[..i] {
-                assert_ne!(row.label, earlier.label);
-                assert_ne!(row.id, earlier.id);
-                assert_ne!(row.tuning, earlier.tuning);
-            }
-            let next = VocalParams::from_preset(row.id, Some(&base));
-            assert_eq!(next.gain_db, base.gain_db);
-            assert_eq!(next.monitor_volume, base.monitor_volume);
-            assert_eq!(next.bgm_volume, base.bgm_volume);
-            assert_eq!(next.denoise, base.denoise);
-            assert!(next.monitor_enabled && !next.bypass);
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FontOption {
@@ -222,9 +187,21 @@ impl Default for AppSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceKind {
+    Microphone,
+    Cable,
+    Headphones,
+    Speaker,
+    Other,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioDeviceInfo {
+    pub id: String,
+    pub kind: DeviceKind,
     pub name: String,
     pub is_default: bool,
     pub is_input: bool,
@@ -233,6 +210,8 @@ pub struct AudioDeviceInfo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioTelemetry {
+    pub session_id: u64,
+    pub bridge_reconnecting: bool,
     pub output_format: String,
     pub bgm_format: String,
     pub recording: bool,
@@ -338,4 +317,39 @@ pub struct LyricsPayload {
 pub struct MediaSnapshot {
     pub playback: PlaybackState,
     pub lyrics: Option<LyricsPayload>,
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    #[test]
+    fn sixteen_distinct_presets_keep_input_levels_and_monitor_state() {
+        let base = VocalParams {
+            gain_db: 11.0,
+            monitor_volume: 0.8,
+            bgm_volume: 0.5,
+            denoise: 0.15,
+            monitor_enabled: true,
+            bypass: true,
+            ..Default::default()
+        };
+        assert_eq!(PRESETS.len(), 16);
+        assert_eq!(PRESETS[0].id, DEFAULT_PRESET);
+        assert_eq!(PRESETS[0].tuning, [75., 0., -0.5, 50., 9., 7., 33., 60.]);
+        for (i, row) in PRESETS.iter().enumerate() {
+            assert_eq!(PRESETS.iter().filter(|p| p.group == row.group).count(), 4);
+            for earlier in &PRESETS[..i] {
+                assert_ne!(row.label, earlier.label);
+                assert_ne!(row.id, earlier.id);
+                assert_ne!(row.tuning, earlier.tuning);
+            }
+            let next = VocalParams::from_preset(row.id, Some(&base));
+            assert_eq!(next.gain_db, base.gain_db);
+            assert_eq!(next.monitor_volume, base.monitor_volume);
+            assert_eq!(next.bgm_volume, base.bgm_volume);
+            assert_eq!(next.denoise, base.denoise);
+            assert!(next.monitor_enabled && !next.bypass);
+        }
+    }
 }

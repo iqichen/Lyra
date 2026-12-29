@@ -1,6 +1,13 @@
-# Lyra v1.1.2
+# Lyra v1.2.0
 
 Lyra 是配合 **QQ 音乐桌面端** 使用的 Windows 影院级 K 歌主舞台与超低延迟人声返听应用（Tauri 2 · Rust + React）。首次使用请参阅[配置指南](./SETUP.md)，完成音频设备、VB-Cable 与 QQ 音乐设置。
+
+## 1.2 更新
+
+- 切换设备和断线恢复都会关闭人声，过期的开麦请求和调音操作无法重新打开麦克风。已选外放设备掉线时会提示重新选择。
+- 设置按用途列出设备并显示实际音频格式。离线时点「刷新」会尝试重连。外放啸叫保护和伴奏断线会在舞台及悬浮歌词上提示。
+- 修正快速切歌、同名歌曲和启动时的歌词匹配，播放控制失败时给出提示。按 Ctrl+K 点歌，Esc 逐层收起下拉菜单与面板。
+- 将高频电平采样与舞台渲染分开，悬浮窗只接收音频状态变化。原有预设和音量设置继续沿用。
 
 ## K 歌主舞台与交互
 
@@ -19,13 +26,20 @@ Lyra 是配合 **QQ 音乐桌面端** 使用的 Windows 影院级 K 歌主舞台
 
 ## 开发与自测
 
-安装前端依赖后，在项目根目录运行 `.\dev.ps1` 启动热重载开发模式，运行 `.\build.ps1` 编译全优化 LTO 正式版 `Lyra.exe`。
+确保 Node.js、npm 和 Rust 工具链在 PATH 中可用。运行 `npm ci` 安装前端依赖后，在项目根目录运行 `.\dev.ps1` 启动热重载开发模式，运行 `.\build.ps1` 编译全优化 LTO 正式版 `Lyra.exe`。
 
 ```powershell
 npx tsc --noEmit
 node --test tests/*.test.mjs
 npm run build
 Push-Location src-tauri
-cargo test
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 Pop-Location
+```
+
+默认测试不打开真实音频设备。需要检查耳麦、QQ 音乐会话和目录搜索时，先退出 Lyra，连接耳麦并启动 QQ 音乐，随后在项目根目录运行以下命令。耳麦测试会占用设备，静音输出且不保存声音。目录测试会向 QQ 音乐发送测试关键词。
+
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml --locked --profile fast --lib -- --ignored --nocapture --test-threads=1 muted_headset_smoke live_media_snapshot live_search
 ```

@@ -62,7 +62,7 @@ export const api = {
   setVocalParams: (params: VocalParams, preset?: string | null) =>
     invoke<AppSettings>('set_vocal_params', { params, preset: preset ?? null }),
   applyVocalPreset: (preset: string) => invoke<AppSettings>('apply_vocal_preset', { preset }),
-  setMonitorEnabled: (enabled: boolean) => invoke<AudioTelemetry>('set_monitor_enabled', { enabled }),
+  setMonitorEnabled: (enabled: boolean, sessionId: number) => invoke<AudioTelemetry>('set_monitor_enabled', { enabled, sessionId }),
   playTestTone: () => invoke<void>('play_test_tone'),
   applyVoiceCheck: (tuning: VoiceTuning | null) => invoke<AppSettings>('apply_voice_check', { tuning }),
   setRecording: (enabled: boolean) => invoke<string>('set_recording', { enabled }),

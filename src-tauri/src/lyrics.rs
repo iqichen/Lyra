@@ -200,7 +200,7 @@ fn parse_qrc_lines(content: &str, offset_ms: i64) -> (Vec<LyricLine>, bool) {
         else {
             continue;
         };
-        if raw_start < 0 || raw_start > 86_400_000 {
+        if !(0..=86_400_000).contains(&raw_start) {
             continue;
         }
         let start_ms = raw_start.saturating_add(offset_ms).max(0);
@@ -376,14 +376,14 @@ fn read_bounded_bytes(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
 fn decode_text_fallback(raw: &[u8]) -> Option<String> {
     if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
         let u16s: Vec<u16> = raw[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16(&u16s).ok();
     }
     if raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
         let u16s: Vec<u16> = raw[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16(&u16s).ok();
@@ -438,7 +438,7 @@ fn strip_parens(s: &str) -> String {
 /// Converts fullwidth ASCII to halfwidth, folds common Latin diacritics, and normalizes
 /// high-frequency Traditional/Japanese CJK variants to Simplified for loose fallback matching.
 fn fold_char_loose(ch: char) -> char {
-    let c = match ch {
+    match ch {
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
         'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => 'a',
         'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => 'e',
@@ -500,8 +500,7 @@ fn fold_char_loose(ch: char) -> char {
         '宝' => '宝', '対' => '对', '声' => '声', '楽' => '乐', '絵' => '绘',
         '続' => '续', '読' => '读', '訳' => '译', '変' => '变', '伝' => '传',
         _ => ch,
-    };
-    c
+    }
 }
 
 fn normalize_strict(s: &str) -> String {
@@ -792,6 +791,13 @@ impl IndexedQrc {
             }
         }
 
+        // A matching length alone is common across covers. Never override a conflicting credit.
+        if !artist_matched && !q.artist_tokens.is_empty() && !self.artist_tokens.is_empty() {
+            return None;
+        }
+        if ver_diff != 0 && !(album_matched && dur_close) {
+            return None;
+        }
         let accepted = artist_matched || ((exact_full || exact_bare) && (dur_close || album_matched));
         if accepted && score >= 110 {
             Some(score)
@@ -1149,13 +1155,7 @@ fn merge_translation(main: &mut [LyricLine], tr_raw: &[LyricLine]) -> bool {
 }
 
 pub fn load_lyrics_for_track_cancelable<F>(
-    track_key: &str,
-    track_generation: u64,
-    title: &str,
-    artist: &str,
-    album: &str,
-    duration_ms: i64,
-    max_attempts: usize,
+    job: &crate::LyricJob,
     is_cancelled: F,
 ) -> Option<LyricsPayload>
 where
@@ -1165,6 +1165,9 @@ where
         return None;
     }
 
+    let (track_key, track_generation, duration_ms, max_attempts) =
+        (&job.track_key, job.gen, job.duration_ms, job.max_attempts);
+    let (title, artist, album) = (&job.title, &job.artist, &job.album);
     let query = QueryKeys::build(title, artist, album, duration_ms);
 
     // 1. User manual override (`%LOCALAPPDATA%\Lyra\lyrics\Artist - Title [- Album].lrc`)
@@ -1362,6 +1365,15 @@ mod tests {
         // Version conflict: studio query must not match Japanese version
         let ver_bad = score_helper("BIGBANG - IF YOU (日文版) - 267 - MADE", "IF YOU", "BIGBANG", "MADE", 267_000);
         assert!(ver_bad.is_none(), "Studio query must reject explicit Japanese version");
+    }
+
+    #[test]
+    fn same_length_does_not_override_artist_or_live_conflicts() {
+        for stem in ["乙歌手 - 月 - 180 - 乙专辑", "甲歌手 - 月 (Live) - 195 - 乙专辑",
+                     "甲歌手 - 月 (Acoustic) - 180 - 乙专辑"] {
+            assert!(score_helper(stem, "月", "甲歌手", "甲专辑", 180000).is_none());
+        }
+        assert!(score_helper("甲歌手 - 月 - 180 - 甲专辑", "月", "甲歌手", "甲专辑", 180000).is_some());
     }
 
     #[test]

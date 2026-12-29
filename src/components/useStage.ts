@@ -3,6 +3,7 @@ import { isTauri } from '@tauri-apps/api/core'
 import { createStageDemo } from '../stageDemo'
 import { api as nativeApi, clamp01 } from '../api'
 import { LatencyDisplay } from '../latency'
+import { sameIndicators, speakerOptions, speakerSelection } from '../devices'
 import { useCoverAsset } from '../cover'
 import { useLyricFont } from '../fonts'
 import { useLyricSession } from '../lyricSync'
@@ -68,6 +69,17 @@ export function useStage() {
   const [switching, setSwitching] = useState(false)
   const [latencyDisplay] = useState(() => new LatencyDisplay())
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
+  const lightRef = useRef<HTMLDivElement>(null)
+  const [samples] = useState(() => {
+    const listeners = new Set<(t: AudioTelemetry) => void>()
+    return {
+      emit: (t: AudioTelemetry) => listeners.forEach(fn => fn(t)),
+      subscribe: (fn: (t: AudioTelemetry) => void) => {
+        listeners.add(fn)
+        return () => { listeners.delete(fn) }
+      },
+    }
+  })
   const [fullscreen, setFullscreen] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const toastTimer = useRef<number | null>(null)
@@ -100,7 +112,7 @@ export function useStage() {
       setPresets(b.presets)
       setGroup(b.presets.find((p) => p.id === b.settings.vocalPreset)?.group ?? b.presets[0]?.group ?? '')
       setDevices(b.devices)
-      setTelemetry(b.telemetry)
+      setTelemetry(prev => prev ?? b.telemetry)
     },
     onModeChange: (active) => {
       if (!active) {
@@ -119,7 +131,17 @@ export function useStage() {
     let mounted = true
     let unsub: (() => void) | null = null
     api
-      .onAudioTelemetry((t) => mounted && setTelemetry(t))
+      .onAudioTelemetry((t) => {
+        if (!mounted) return
+        samples.emit(t)
+        const route = t.monitorEnabled && t.online ? String(t.sessionId) : ''
+        setLatencyMs(latencyDisplay.read(t.latencyMs, route, performance.now()))
+        if (lightRef.current) {
+          const level = t.monitorEnabled ? clamp01((t.vocalRmsDb + 50) / 42) : 0
+          lightRef.current.style.opacity = String(level)
+        }
+        setTelemetry(prev => sameIndicators(prev, t) ? prev : t)
+      })
       .then((fn) => {
         if (mounted) unsub = fn
         else fn()
@@ -129,34 +151,60 @@ export function useStage() {
       mounted = false
       unsub?.()
     }
-  }, [enabled])
+  }, [enabled, latencyDisplay, samples])
 
-  // Pause the playback clock while the stage is hidden.
+  const offline = ktvActive && telemetry?.online === false && !telemetry.recovering
   useEffect(() => {
-    clock.setActive(ktvActive)
-  }, [clock, ktvActive])
+    if (!offline) return
+    let active = true
+    api.listAudioDevices().then(list => { if (active) setDevices(list) }).catch(e => showToast(String(e)))
+    return () => { active = false }
+  }, [offline, showToast])
+
+  const visible = ktvActive && !!settings?.overlayHidden
+  useEffect(() => {
+    const sync = () => clock.setActive(visible && !document.hidden)
+    sync()
+    document.addEventListener('visibilitychange', sync)
+    return () => document.removeEventListener('visibilitychange', sync)
+  }, [clock, visible])
 
   const offsetMs = settings?.offsetMs ?? 0
 
-  const { fontFamily } = useLyricFont(fonts, settings?.lyricFont, ktvActive)
-  const coverUrl = useCoverAsset(playback?.coverId, ktvActive)
+  const { fontFamily } = useLyricFont(fonts, settings?.lyricFont, visible)
+  const coverUrl = useCoverAsset(playback?.coverId, visible)
 
-  const inputDevices = useMemo(() => devices.filter((d) => d.isInput), [devices])
-  const outputDevices = useMemo(() => devices.filter((d) => !d.isInput), [devices])
-  const availableSpeakers = useCallback(
-    (list: AudioDeviceInfo[]) => list.filter((d) =>
-      !d.isInput && d.name !== settings?.outputDevice &&
-      !/vb-audio|virtual cable|cable input|headphones?|耳机|耳麦|headset/i.test(d.name)
-    ),
-    [settings?.outputDevice],
-  )
-  const speakerDevices = useMemo(() => availableSpeakers(devices), [availableSpeakers, devices])
-  const preferredSpeaker = (list: AudioDeviceInfo[]) =>
-    list.find((d) => d.name === speakerChoice)?.name ?? list[0]?.name ?? ''
-  const speakerTarget = preferredSpeaker(speakerDevices)
+  const inputDevices = devices.filter(d => d.kind === 'microphone')
+  const outputDevices = devices.filter(d => !d.isInput && (d.kind === 'headphones' || d.kind === 'other'))
+  const backingDevices = devices.filter(d => d.isInput && d.kind === 'cable')
+  const speakerDevices = speakerOptions(devices, settings?.outputDevice)
+  const speakerTarget = speakerSelection(speakerDevices, speakerChoice)?.id ?? ''
   const speakerMode = Boolean(telemetry?.speakerMode)
   const speakerPercent = telemetry?.speakerPercent ?? settings?.masterVolume ?? 50
-  const routeBusy = switching || (speakerMode && !telemetry?.online)
+  const routeBusy = switching || !!telemetry?.recovering
+  const missingSpeaker = !!speakerChoice && !speakerTarget
+
+  const selectSpeaker = (list: AudioDeviceInfo[]) => {
+    const speakers = speakerOptions(list, settings?.outputDevice)
+    const target = speakerSelection(speakers, speakerChoice)
+    if (!target) {
+      showToast(!speakers.length ? '未找到可用外放设备，请检查连接并刷新设备'
+        : speakerChoice ? '上次的外放设备已离线，请重新选择' : '请先在设置中选择外放设备')
+    }
+    return target?.id
+  }
+
+  const changeDevice = async (request: () => Promise<AudioTelemetry>) => {
+    if (switching) return
+    setSwitching(true)
+    try {
+      setTelemetry(await request())
+    } catch (e) {
+      showToast(String(e))
+    } finally {
+      setSwitching(false)
+    }
+  }
 
   const switchOutput = async (openSettings: () => void) => {
     if (switching) return
@@ -166,17 +214,16 @@ export function useStage() {
       if (!speakerMode) {
         const list = await api.listAudioDevices()
         setDevices(list)
-        target = preferredSpeaker(availableSpeakers(list))
+        target = selectSpeaker(list)
         if (!target) {
-          showToast('未找到可用外放设备，请检查连接并刷新设备')
           openSettings()
           return
         }
       }
       const result = await api.setSpeakerRoute(target)
-      if (target && result.speakerMode && !speakerChoice) setSpeakerChoice(target)
+      if (target && result.speakerMode) setSpeakerChoice(target)
       setTelemetry(result)
-      showToast(result.speakerMode ? `外放已开启 · 总音量 ${result.speakerPercent}% · 人声已关闭` : '已切回耳机 · 耳返已关闭')
+      showToast(result.speakerMode ? `${result.activeOutput} · 总音量 ${result.speakerPercent}% · 人声已关闭` : '已切回耳机 · 耳返已关闭')
     } catch (err) {
       showToast(String(err))
     } finally {
@@ -259,10 +306,10 @@ export function useStage() {
 
   const toggleMonitor = async () => {
     if (!settings || routeBusy) return
-    const target = !Boolean(telemetry?.monitorEnabled ?? settings.vocal.monitorEnabled)
-    setSettings((prev) => (prev ? { ...prev, vocal: { ...prev.vocal, monitorEnabled: target } } : prev))
+    if (!telemetry?.online) return
+    const target = !telemetry.monitorEnabled
     try {
-      const t = await api.setMonitorEnabled(target)
+      const t = await api.setMonitorEnabled(target, telemetry.sessionId)
       setTelemetry(t)
       if (target)
         showToast(speakerMode ? '外放人声已开启 · 请让麦克风远离音箱' : '耳返已开启 · 建议佩戴耳机并注意音量')
@@ -283,9 +330,25 @@ export function useStage() {
   const micSilent = Boolean(telemetry?.online && telemetry.inputPeakDb <= -95)
 
   const refreshDevices = async () => {
+    if (!settings || switching) return
     const list = await api.listAudioDevices()
     setDevices(list)
-    showToast('已刷新音频设备列表')
+    if (telemetry?.online && !telemetry.bridgeReconnecting && (telemetry.bgmActive || !list.some(d => d.isInput && d.kind === 'cable'))) {
+      showToast('已刷新音频设备列表')
+      return
+    }
+    if (telemetry?.recording) {
+      showToast('已刷新设备，请结束录音后再重连')
+      return
+    }
+    const target = speakerMode ? selectSpeaker(list) : null
+    if (target === undefined) return
+    await changeDevice(async () => {
+      const t = await api.setSpeakerRoute(target)
+      if (target) setSpeakerChoice(target)
+      showToast('已重连 · ' + t.activeOutput + ' · 人声已关闭')
+      return t
+    })
   }
 
   useEffect(() => {
@@ -308,15 +371,7 @@ export function useStage() {
     }
   }, [showToast])
 
-  const monitorOn = Boolean(telemetry?.monitorEnabled ?? settings?.vocal.monitorEnabled)
-  useEffect(() => {
-    const route =
-      ktvActive && monitorOn && telemetry?.online
-        ? JSON.stringify([telemetry.activeInput, telemetry.activeOutput, telemetry.exclusiveActive])
-        : ''
-    setLatencyMs(latencyDisplay.read(telemetry?.latencyMs ?? null, route, performance.now()))
-  }, [ktvActive, monitorOn, telemetry, latencyDisplay])
-  const vocalEnergy = monitorOn ? clamp01(((telemetry?.vocalRmsDb ?? -100) + 50) / 42) : 0
+  const monitorOn = !!telemetry?.monitorEnabled
   const matchedLyricsDuration = matchedLyrics?.durationMs ?? 0
   const durationMs = (playback?.durationMs ?? 0) > 0 ? playback!.durationMs : matchedLyricsDuration
 
@@ -333,7 +388,8 @@ export function useStage() {
     telemetry,
     setTelemetry,
     monitorOn,
-    vocalEnergy,
+    lightRef,
+    samples,
     latencyMs,
     durationMs,
     handleSeek,
@@ -341,6 +397,9 @@ export function useStage() {
     speakerMode,
     speakerDevices,
     speakerTarget,
+    missingSpeaker,
+    changeDevice,
+    backingDevices,
     setSpeakerChoice,
     speakerPercent,
     changeSpeakerVolume,

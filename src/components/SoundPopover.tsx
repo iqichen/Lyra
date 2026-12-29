@@ -8,6 +8,7 @@ import type { AppSettings, AudioTelemetry, VoiceTuning } from '../types'
 
 type Props = {
   api: Stage['api']
+  samples: Stage['samples']
   telemetry: AudioTelemetry | null
   playing: boolean
   busy: boolean
@@ -16,7 +17,7 @@ type Props = {
   notify: (text: string) => void
 }
 
-function Calibration({ api, telemetry: t, playing, busy, settings, onApply, notify }: Props) {
+function Calibration({ api, samples, telemetry: t, playing, busy, settings, onApply, notify }: Props) {
   const [check, setCheck] = useState<VoiceCheck | null>(null)
   const [seconds, setSeconds] = useState(0)
   const [result, setResult] = useState<VoiceTuning | null>(null)
@@ -30,7 +31,7 @@ function Calibration({ api, telemetry: t, playing, busy, settings, onApply, noti
     setPending(true)
     try {
       if (playing && !(await api.mediaControl('play_pause'))) throw Error('无法暂停 QQ 音乐，请检查播放连接')
-      if (t.monitorEnabled) await api.setMonitorEnabled(false)
+      if (t.monitorEnabled) await api.setMonitorEnabled(false, t.sessionId)
       setPreparing(true)
     } catch (e) {
       notify(String(e))
@@ -68,19 +69,22 @@ function Calibration({ api, telemetry: t, playing, busy, settings, onApply, noti
       return
     }
     if (result) return
-    const elapsed = performance.now() - check.start
-    if (elapsed < prompts.length * stageMs) {
-      setSeconds(Math.floor(elapsed / 1000))
-      check.read(elapsed, t)
-      return
-    }
-    try {
-      setResult(check.result())
-    } catch (error) {
-      notify((error as Error).message)
-      setCheck(null)
-    }
-  }, [t, canCheck, check, result, notify])
+    return samples.subscribe(sample => {
+      if (!sample.online || sample.sessionId !== t.sessionId || sample.monitorEnabled) return
+      const elapsed = performance.now() - check.start
+      if (elapsed < prompts.length * stageMs) {
+        setSeconds(Math.floor(elapsed / 1000))
+        check.read(elapsed, sample)
+        return
+      }
+      try {
+        setResult(check.result())
+      } catch (error) {
+        notify((error as Error).message)
+        setCheck(null)
+      }
+    })
+  }, [t, canCheck, check, result, notify, samples])
 
   const apply = async (tuning: VoiceTuning | null, listen = false) => {
     setPending(true)
@@ -88,7 +92,7 @@ function Calibration({ api, telemetry: t, playing, busy, settings, onApply, noti
       onApply(await api.applyVoiceCheck(tuning))
       setCheck(null)
       setResult(null)
-      if (listen) await api.setMonitorEnabled(true)
+      if (listen && t) await api.setMonitorEnabled(true, t.sessionId)
       notify(tuning ? '声音校准已应用，可随时还原' : '已恢复校准前的音色和增益')
     } catch (e) {
       notify(String(e))
@@ -234,6 +238,7 @@ export function SoundPopover({ stage }: { stage: Stage }) {
         </div>
         <Calibration
           api={stage.api}
+          samples={stage.samples}
           telemetry={telemetry}
           playing={!!stage.playback?.isPlaying}
           busy={routeBusy}

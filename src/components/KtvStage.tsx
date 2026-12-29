@@ -7,6 +7,7 @@ import {
 import { version } from '../../package.json'
 import { api, formatSigned, formatTime } from '../api'
 import { useStage, type Stage } from './useStage'
+import { controlPlayback } from '../media'
 import { StageBackground } from './StageBackground'
 import { LyricsCanvas } from './LyricsCanvas'
 import { TransportProgress } from './TransportProgress'
@@ -89,6 +90,10 @@ export function KtvStage() {
   const VolumeIcon = stage.speakerPercent === 0 ? VolumeX : Volume2
   const [panel, setPanel] = useState<Panel>(null)
   const [focusNonce, setFocusNonce] = useState(0)
+  const focusPicker = useCallback(() => {
+    setPanel('picker')
+    setFocusNonce(n => n + 1)
+  }, [])
   const openPicker = useCallback(() => setPanel('picker'), [])
   const closePicker = useCallback(() => setPanel((p) => (p === 'picker' ? null : p)), [])
   const chrome = useChrome(!!playback?.isPlaying && monitorOn && !panel)
@@ -105,16 +110,36 @@ export function KtvStage() {
   const format = t?.outputFormat?.trim().replace(' bit', '-bit')
   const quality = format === '—' ? '' : format
   const delay = (monitorOn && latencyMs != null ? latencyMs : 0).toFixed(1) + ' ms'
+  const offline = stage.inputDevices.length ? '音频未连接' : '未检测到麦克风'
+  const warning = t?.feedbackLimited && monitorOn
+    ? '疑似啸叫，已降低人声约 12 dB，请先调低总音量并移开麦克风'
+    : t?.bridgeReconnecting ? '伴奏已断开，正在重新连接…' : null
   const status = t?.recovering
     ? '重连中…'
     : !t?.online
-      ? '未连接'
+      ? offline
       : [quality, delay].filter(Boolean).join(' · ')
   const toggleOverlay = async () => {
     if (native) await api.currentWindow().minimize()
     await stage.api.setOverlayHidden(false)
   }
   const toggleEngine = () => setPanel(panel === 'engine' ? null : 'engine')
+
+  useEffect(() => {
+    const shortcuts = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return
+      if (event.ctrlKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        focusPicker()
+      } else if (event.key === 'Escape' && panel) {
+        event.preventDefault()
+        setPanel(null)
+        document.querySelector<HTMLElement>('[data-trigger="' + panel + '"]')?.focus({ preventScroll: true })
+      }
+    }
+    window.addEventListener('keydown', shortcuts)
+    return () => window.removeEventListener('keydown', shortcuts)
+  }, [panel, focusPicker])
 
   useEffect(() => {
     const outside = (e: PointerEvent) => {
@@ -130,7 +155,7 @@ export function KtvStage() {
 
   return (
     <div className="stage relative flex flex-col w-full h-full overflow-hidden select-none text-sm text-white/70">
-      <StageBackground coverUrl={stage.coverUrl} vocalEnergy={stage.vocalEnergy} />
+      <StageBackground coverUrl={stage.coverUrl} lightRef={stage.lightRef} />
       <LyricsCanvas
         key={playback?.trackGeneration}
         lines={stage.lines}
@@ -142,7 +167,7 @@ export function KtvStage() {
         canSeek={!!playback?.canSeek}
         ktvActive={stage.ktvActive}
         handleLyricSeek={stage.handleLyricSeek}
-        openPicker={() => setFocusNonce(n => n + 1)}
+        openPicker={focusPicker}
         hasSong={!!playback?.title}
       />
       <header
@@ -167,7 +192,7 @@ export function KtvStage() {
           <span {...drag} className="max-[760px]:-mx-1.5 text-[10px] min-[760px]:text-[11px] font-mono tracking-normal text-white/35 shrink-0">v{version}</span>
           <SongPicker focusNonce={focusNonce} open={panel === 'picker'} onOpen={openPicker} close={closePicker} playback={playback} notify={showToast} />
         </div>
-        <div {...drag} className="flex flex-col items-center justify-center min-w-0 leading-tight">
+        <div {...drag} className={'flex flex-col items-center justify-center min-w-0 leading-tight' + (panel === 'picker' ? ' max-[859px]:invisible' : '')}>
           <div
             className="w-full max-w-[200px] min-[860px]:max-w-[320px] min-[1280px]:max-w-[460px] truncate text-center text-white/85 font-medium text-xs min-[760px]:text-sm"
             title={
@@ -216,7 +241,7 @@ export function KtvStage() {
               className="stage-icon"
               data-panel
               disabled={!settings}
-              title="音频与歌词设置"
+              data-trigger="engine" title="音频与歌词设置"
               aria-expanded={panel === 'engine'}
               onClick={toggleEngine}
             >
@@ -264,7 +289,7 @@ export function KtvStage() {
             <div className="flex min-w-0 items-center gap-1 min-[1280px]:gap-2">
               <RecordButton stage={stage} />
               <button
-                title="声音预设"
+                data-trigger="sound" title="声音预设"
                 aria-expanded={panel === 'sound'}
                 disabled={!settings}
                 className="flex min-w-0 h-9 min-[900px]:h-10 min-[1280px]:h-11 items-center gap-1 min-[1280px]:gap-1.5 rounded-full px-3 text-xs min-[1280px]:text-[13px] text-white/75 hover:text-white hover:bg-white/[0.08] aria-expanded:bg-white/[0.11] aria-expanded:text-white"
@@ -304,7 +329,7 @@ export function KtvStage() {
                 className="grid h-9 w-9 min-[900px]:h-10 min-[900px]:w-10 min-[1280px]:h-11 min-[1280px]:w-11 place-items-center rounded-full text-white/75 hover:text-white hover:bg-white/[0.08]"
                 disabled={!native}
                 title="上一首"
-                onClick={() => stage.api.mediaControl('prev').catch(report)}
+                onClick={() => controlPlayback(stage.api.mediaControl, 'prev', showToast)}
               >
                 <SkipBack fill="currentColor" size={16} className="min-[1280px]:size-[17px]" />
               </button>
@@ -312,7 +337,7 @@ export function KtvStage() {
                 className="play-toggle grid h-10 w-10 min-[1280px]:h-11 min-[1280px]:w-11 place-items-center rounded-full bg-white/[0.92] hover:bg-white hover:scale-[1.04] active:scale-[0.97] text-[#0A0C12] shadow-[0_0_24px_rgba(255,255,255,0.22)] transition-all"
                 disabled={!native && !playback}
                 title={playback?.isPlaying ? '暂停' : '播放'}
-                onClick={() => stage.api.mediaControl('play_pause').catch(report)}
+                onClick={() => controlPlayback(stage.api.mediaControl, 'play_pause', showToast)}
               >
                 {playback?.isPlaying ? <Pause fill="currentColor" size={18} className="min-[1280px]:size-[21px]" /> : <Play fill="currentColor" size={18} className="translate-x-px min-[1280px]:size-[21px]" />}
               </button>
@@ -320,7 +345,7 @@ export function KtvStage() {
                 className="grid h-9 w-9 min-[900px]:h-10 min-[900px]:w-10 min-[1280px]:h-11 min-[1280px]:w-11 place-items-center rounded-full text-white/75 hover:text-white hover:bg-white/[0.08]"
                 disabled={!native}
                 title="下一首"
-                onClick={() => stage.api.mediaControl('next').catch(report)}
+                onClick={() => controlPlayback(stage.api.mediaControl, 'next', showToast)}
               >
                 <SkipForward fill="currentColor" size={16} className="min-[1280px]:size-[17px]" />
               </button>
@@ -328,15 +353,17 @@ export function KtvStage() {
             <div className="flex items-center justify-end gap-2 min-[900px]:gap-3">
               <button
                 aria-pressed={monitorOn}
-                title={speakerMode ? (monitorOn ? '关闭外放人声' : '开启外放人声') : (monitorOn ? '关闭人声返听' : '开启人声返听')}
+                title={!t?.online ? offline + '，点击检查设备' : speakerMode ? (monitorOn ? '关闭外放人声' : '开启外放人声') : (monitorOn ? '关闭人声返听' : '开启人声返听')}
                 className={
                   'monitor relative grid size-9 min-[900px]:size-10 min-[1280px]:size-11 place-items-center rounded-full transition-all duration-200 ' +
-                  (monitorOn
+                  (t?.feedbackLimited && monitorOn
+                    ? 'text-rose-300 bg-rose-500/20'
+                    : monitorOn
                     ? 'text-amber-300 bg-amber-300/[0.12] hover:bg-amber-300/[0.18] shadow-[0_0_20px_rgba(251,191,36,0.20)]'
                     : 'text-white/50 hover:text-white hover:bg-white/[0.08]')
                 }
                 disabled={!settings || stage.routeBusy}
-                onClick={stage.toggleMonitor}
+                onClick={() => t?.online ? void stage.toggleMonitor() : setPanel('engine')}
               >
                 <Mic size={18} strokeWidth={monitorOn ? 1.7 : 1.5} className={monitorOn ? 'stroke-[1.7]' : ''} />
                 {monitorOn && <i className="absolute bottom-1 size-1 rounded-full bg-amber-300 animate-pulse" />}
@@ -354,13 +381,14 @@ export function KtvStage() {
                 />
                 {[Headphones, Speaker].map((Icon, index) => {
                   const active = speakerMode === (index === 1)
-                  const title = index ? '音箱外放（上次设备）' : '耳机返听'
+                  const title = index ? '音箱外放 · ' + (stage.speakerDevices.find(d => d.id === stage.speakerTarget)?.name ?? '请选择设备')
+                    : '耳机返听' + (!speakerMode && t?.online ? ' · ' + t.activeOutput : '')
                   return (
                     <button
                       key={title}
                       title={title}
                       aria-pressed={active}
-                      disabled={!settings || stage.switching}
+                      disabled={!settings || stage.switching || !!t?.recording}
                       className={'relative grid flex-1 place-items-center ' + (active ? (speakerMode ? '!text-amber-200' : 'text-white') : 'text-white/45 hover:!text-white/80')}
                       onClick={() => {
                         if (!active) void stage.switchOutput(() => setPanel('engine'))
@@ -374,7 +402,7 @@ export function KtvStage() {
               <button
                 data-panel
                 disabled={!settings}
-                title="调节人声 / 伴奏 / 外放音量"
+                data-trigger="volume" title="调节人声 / 伴奏 / 外放音量"
                 aria-expanded={panel === 'volume'}
                 className="grid h-9 w-9 min-[900px]:h-10 min-[900px]:w-10 min-[1280px]:h-11 min-[1280px]:w-11 place-items-center rounded-full shrink-0 text-white/70 hover:text-white hover:bg-white/[0.08] aria-expanded:bg-white/[0.11] aria-expanded:text-white"
                 onClick={() => setPanel(panel === 'volume' ? null : 'volume')}
@@ -387,9 +415,15 @@ export function KtvStage() {
           {panel === 'sound' && <SoundPopover stage={stage} />}
         </div>
       </footer>
+      {warning && (
+        <div role="alert" className="absolute z-30 top-[64px] left-1/2 -translate-x-1/2 pointer-events-none text-center rounded-xl bg-rose-950/95 border border-rose-200/25 text-rose-100 text-xs px-4 py-2">
+          {warning}
+        </div>
+      )}
       {stage.toast && (
         <div
           role="status"
+          style={warning ? { top: 124 } : undefined}
           className="absolute z-30 top-[68px] left-1/2 -translate-x-1/2 text-[11px] leading-4 bg-[#0B0E16]/75 backdrop-blur-xl border border-white/[0.10] shadow-[0_8px_28px_rgba(0,0,0,0.32)] text-white/90 rounded-full px-4 py-1.5 pointer-events-none break-all"
         >
           {stage.toast}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { findActiveLineIndex } from './api'
 import { PlaybackClock } from './clock'
+import { canMergeLyrics } from './media'
 import type {
   AppSettings,
   BootstrapPayload,
@@ -80,6 +81,20 @@ export function useLyricSession({
     let mounted = true
     let unsubs: (() => void)[] = []
 
+    const mergeSnapshot = (snap: MediaSnapshot, lyricsOnly = false) => {
+      const pb = playbackRef.current
+      if (!mounted || !canMergeLyrics(snap, pb, lyricRevRef.current)) return
+      const next = snap.playback
+      // A lyrics-only commit reuses the last SMTC timestamp. Keep the running clock.
+      if (!pb || (next.revision > pb.revision && (!lyricsOnly ||
+        pb.trackGeneration !== next.trackGeneration || pb.trackKey !== next.trackKey))) {
+        applyPlayback(next)
+      } else if (lyricsOnly) {
+        latestRevRef.current = Math.max(latestRevRef.current, next.revision)
+      }
+      lyricRevRef.current = snap.playback.revision
+      setLyrics(snap.lyrics)
+    }
     if (!enabled) return () => clock.destroy()
     ;(async () => {
       try {
@@ -87,27 +102,7 @@ export function useLyricSession({
           api.onPlayback((pb) => {
             if (mounted) applyPlayback(pb)
           }),
-          api.onLyrics((snap) => {
-            if (!mounted || snap.playback.revision < lyricRevRef.current) return
-            const pb = playbackRef.current
-            if (!pb || snap.playback.revision > pb.revision) {
-              if (
-                !pb ||
-                pb.trackGeneration !== snap.playback.trackGeneration ||
-                pb.trackKey !== snap.playback.trackKey
-              ) {
-                applyPlayback(snap.playback)
-              }
-            }
-            if (
-              snap.playback.trackGeneration !== playbackRef.current?.trackGeneration ||
-              snap.playback.trackKey !== playbackRef.current.trackKey
-            ) {
-              return
-            }
-            lyricRevRef.current = snap.playback.revision
-            setLyrics(snap.lyrics)
-          }),
+          api.onLyrics(snap => mergeSnapshot(snap, true)),
           api.onFonts((f) => mounted && setFonts(f)),
           api.onSettings((s) => {
             if (!mounted) return
@@ -121,17 +116,7 @@ export function useLyricSession({
             if (active === resyncWhenKtvActive) {
               api
                 .getMediaSnapshot()
-                .then((snap) => {
-                  if (
-                    !mounted ||
-                    snap.playback.revision < Math.max(latestRevRef.current, lyricRevRef.current)
-                  ) {
-                    return
-                  }
-                  lyricRevRef.current = snap.playback.revision
-                  applyPlayback(snap.playback)
-                  setLyrics(snap.lyrics)
-                })
+                .then(mergeSnapshot)
                 .catch(() => {})
             }
           }),
@@ -148,11 +133,7 @@ export function useLyricSession({
         setSettings(b.settings)
         setFonts(b.fonts)
         setKtvActive(b.ktvActive)
-        if (b.playback.revision >= Math.max(latestRevRef.current, lyricRevRef.current)) {
-          lyricRevRef.current = b.playback.revision
-          applyPlayback(b.playback)
-          setLyrics(b.lyrics)
-        }
+        mergeSnapshot(b)
       } catch {
         // Ignore teardown race
       }

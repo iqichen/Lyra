@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
-$env:RUSTUP_HOME = 'D:\Env\rust\rustup'
-$env:CARGO_HOME = 'D:\Env\rust\cargo'
-$env:PATH = "D:\Env\rust\cargo\bin;$env:PATH"
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    throw 'Rust toolchain not found. Add cargo to PATH and restart the shell.'
+}
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
@@ -12,7 +12,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "2/2 Fast-building Lyra.exe (no LTO, ~10s incremental)..."
 Set-Location (Join-Path $root 'src-tauri')
-cargo build --profile fast --features custom-protocol
+cargo build --locked --profile fast --features custom-protocol
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $srcExe = Join-Path $root 'src-tauri\target\fast\lyra.exe'

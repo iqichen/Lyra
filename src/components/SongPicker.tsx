@@ -49,8 +49,16 @@ export function SongPicker({ playback, notify, focusNonce, open, onOpen, close }
 
   const search = async (keyword: string, index: number) => {
     const q = keyword.trim()
-    if (!q || pending) return
+    if (pending) return
     if (!open) onOpen()
+    if (!q) {
+      serial.current++
+      setTerm('')
+      setLoading(false)
+      setResult(null)
+      setError('')
+      return
+    }
     if (!isTauri()) {
       setError('请在 Lyra 桌面端搜索点歌')
       setTerm(q)
@@ -109,6 +117,7 @@ export function SongPicker({ playback, notify, focusNonce, open, onOpen, close }
           <input
             aria-expanded={open}
             ref={field}
+            data-trigger="picker"
             aria-label="搜索歌曲或歌手"
             value={input}
             maxLength={80}
@@ -162,7 +171,7 @@ export function SongPicker({ playback, notify, focusNonce, open, onOpen, close }
             </div>
             <div className="flex flex-wrap items-center shrink-0 justify-between gap-2 border-t border-white/[0.06] px-3.5 py-2 text-[11px] text-white/45">
               <span role="status">
-                {pending ? '等待 QQ 音乐确认播放…' : '点击歌曲由 QQ 音乐播放'}
+                {pending ? '等待 QQ 音乐确认播放…' : result ? '点击歌曲由 QQ 音乐播放' : 'Ctrl+K 点歌 · Esc 收起'}
               </span>
               {result && (
                 <div className="flex items-center gap-1 shrink-0">

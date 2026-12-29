@@ -129,7 +129,10 @@ fn fetch(path: &str, fallback: bool) -> windows::core::Result<(u32, Vec<u8>)> {
         eprintln!("{} HTTP {status}", host.to_string().unwrap());
         let mut body = Vec::new();
         let mut chunk = [0u8; 8192];
-        while status == 200 {
+        if status != 200 {
+            return Ok((status, body));
+        }
+        loop {
             let mut n = 0;
             WinHttpReadData(
                 request.0,

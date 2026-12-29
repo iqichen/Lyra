@@ -1,4 +1,4 @@
-import type { AppSettings, AudioTelemetry, PlaybackState, LyricLine } from './types'
+import type { AppSettings, AudioDeviceInfo, AudioTelemetry, PlaybackState, LyricLine } from './types'
 type Api = typeof import('./api').api
 
 function sunsetWindow() {
@@ -86,11 +86,11 @@ export function createStageDemo(native: Api) {
       bypass: false,
     }
   }
-  const devices = [
-    { name: '麦克风 (USB Audio)', isDefault: true, isInput: true },
-    { name: 'CABLE Output (VB-Audio Virtual Cable)', isDefault: false, isInput: true },
-    { name: '耳机 (USB Audio)', isDefault: true, isInput: false },
-    { name: '音箱 (Realtek Audio)', isDefault: false, isInput: false },
+  const devices: AudioDeviceInfo[] = [
+    { id: 'microphone', kind: 'microphone', name: '麦克风 (USB Audio)', isDefault: true, isInput: true },
+    { id: 'cable', kind: 'cable', name: 'CABLE Output (VB-Audio Virtual Cable)', isDefault: false, isInput: true },
+    { id: 'headphones', kind: 'headphones', name: '耳机 (USB Audio)', isDefault: true, isInput: false },
+    { id: 'speaker', kind: 'speaker', name: '音箱 (Realtek Audio)', isDefault: false, isInput: false },
   ]
   let settings: AppSettings = {
     masterVolume: 50,
@@ -120,6 +120,8 @@ export function createStageDemo(native: Api) {
     },
   }
   let telemetry: AudioTelemetry = {
+    sessionId: 1,
+    bridgeReconnecting: false,
     online: true,
     recovering: false,
     monitorEnabled: true,
@@ -285,10 +287,10 @@ export function createStageDemo(native: Api) {
       })
     },
     setSpeakerRoute: async (output) => {
-      await api.setMonitorEnabled(false)
+      await api.setMonitorEnabled(false, telemetry.sessionId)
       return audio({
         speakerMode: !!output,
-        activeOutput: output ?? settings.outputDevice ?? devices[2].name,
+        activeOutput: devices.find(d => d.id === output)?.name ?? settings.outputDevice ?? devices[2].name,
         bgmActive: !!output || settings.exclusiveMode,
       })
     },

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 const arcMask =
   'radial-gradient(ellipse 76% 86% at 50% 50%, black 42%, rgba(0,0,0,0.65) 70%, transparent 100%)'
@@ -135,7 +135,7 @@ function Panorama({ cover }: { cover: Cover }) {
   )
 }
 
-export function StageBackground({ coverUrl, vocalEnergy }: { coverUrl: string | null; vocalEnergy: number }) {
+export function StageBackground({ coverUrl, lightRef }: { coverUrl: string | null; lightRef: RefObject<HTMLDivElement> }) {
   const [covers, setCovers] = useState<Cover[]>([])
   const sequence = useRef(0)
 
@@ -172,10 +172,10 @@ export function StageBackground({ coverUrl, vocalEnergy }: { coverUrl: string | 
     >
       {covers.map(cover => <Panorama key={cover.id} cover={cover} />)}
       <div
-        className="absolute inset-0 transition-opacity duration-300"
+        ref={lightRef}
+        className="absolute inset-0 opacity-0 transition-opacity duration-300"
         style={{
           background: 'radial-gradient(ellipse 42% 26%, #ffb45338, transparent)',
-          opacity: vocalEnergy,
         }}
       />
     </div>

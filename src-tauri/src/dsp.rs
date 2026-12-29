@@ -109,7 +109,7 @@ impl Biquad {
         let w0 = 2.0 * PI * (f / sr.max(8000.0));
         let cos_w0 = w0.cos();
         let sin_w0 = w0.sin();
-        let alpha = sin_w0 / (2.0 * 0.70710678);
+        let alpha = sin_w0 / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
         let a0 = 1.0 + alpha;
         self.b0 = ((1.0 + cos_w0) * 0.5) / a0;
         self.b1 = -(1.0 + cos_w0) / a0;
