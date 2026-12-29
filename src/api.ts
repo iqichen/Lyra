@@ -39,14 +39,11 @@ export const api = {
   searchSongs: (keyword: string, page: number) => invoke<SongPage>('search_songs', { keyword, page }),
   requestSong: (id: number) => invoke<void>('request_song', { id }),
   enterKtvMode: () => invoke<AudioTelemetry>('enter_ktv_mode'),
-  exitKtvMode: () => getCurrentWindow().close(),
   setClickThrough: (locked: boolean) => invoke<void>('set_click_through', { locked }),
   setOverlayHidden: (hidden: boolean) => invoke<void>('set_overlay_hidden', { hidden }),
-  saveOverlayPosition: (x: number, y: number) => invoke<void>('save_overlay_position', { x, y }),
   adjustOffsetMs: (delta: number) => invoke<AppSettings>('adjust_offset_ms', { delta }),
   resetOffsetMs: () => invoke<AppSettings>('reset_offset_ms'),
   setBilingual: (enabled: boolean) => invoke<AppSettings>('set_bilingual', { enabled }),
-  setFontSize: (size: number) => invoke<AppSettings>('set_font_size', { size }),
   adjustFontSize: (delta: number) => invoke<AppSettings>('adjust_font_size', { delta }),
   setLyricFont: (font: string) => invoke<AppSettings>('set_lyric_font', { font }),
   refreshFonts: () => invoke<FontOption[]>('refresh_fonts'),
@@ -62,8 +59,8 @@ export const api = {
   setSpeakerVolume: (percent: number) => invoke<void>('set_speaker_volume', { percent }),
   setAudioDevices: (inputDevice: string | null, outputDevice: string | null) =>
     invoke<AudioTelemetry>('set_audio_devices', { inputDevice, outputDevice }),
-  setExclusiveConfig: (exclusiveMode: boolean, bgmDevice: string | null) =>
-    invoke<AudioTelemetry>('set_exclusive_config', { exclusiveMode, bgmDevice }),
+  setBgmDevice: (bgmDevice: string | null) =>
+    invoke<AudioTelemetry>('set_bgm_device', { bgmDevice }),
   setVocalParams: (params: VocalParams, preset?: string | null) =>
     invoke<AppSettings>('set_vocal_params', { params, preset: preset ?? null }),
   applyVocalPreset: (preset: string) => invoke<AppSettings>('apply_vocal_preset', { preset }),
@@ -103,6 +100,11 @@ export function findActiveLineIndex(lines: { startMs: number }[], posMs: number)
 
 export function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v
+}
+
+export function formatSigned(value: number, digits?: number): string {
+  const magnitude = digits == null ? String(Math.abs(value)) : Math.abs(value).toFixed(digits)
+  return Number(magnitude) === 0 ? magnitude : (value < 0 ? '−' : '+') + magnitude
 }
 
 export function formatTime(ms: number): string {

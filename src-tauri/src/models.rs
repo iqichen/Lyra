@@ -203,7 +203,7 @@ impl Default for AppSettings {
             overlay_surface: default_overlay_surface(),
             input_device: None,
             output_device: None,
-            exclusive_mode: false,
+            exclusive_mode: true,
             bgm_device: None,
             profile: None,
             vocal_preset: DEFAULT_PRESET.into(),

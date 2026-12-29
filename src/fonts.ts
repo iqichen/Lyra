@@ -52,7 +52,7 @@ async function ensureLocalFontLoaded(font: FontOption): Promise<void> {
   await promise
 }
 
-export function resolveFontOption(fonts: FontOption[], selectedId?: string): FontOption | null {
+function resolveFontOption(fonts: FontOption[], selectedId?: string): FontOption | null {
   if (fonts.length === 0) return null
   if (selectedId) {
     const found = fonts.find((f) => f.id === selectedId)

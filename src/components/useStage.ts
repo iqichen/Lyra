@@ -202,7 +202,7 @@ export function useStage() {
     }
   }, [clock, applyPlayback])
 
-  // Completely halt RAF & CSS background animations while Stage is hidden
+  // Pause the playback clock while the stage is hidden.
   useEffect(() => {
     clock.setActive(ktvActive)
   }, [clock, ktvActive])
@@ -301,7 +301,7 @@ export function useStage() {
   const updateVocal = (patch: Partial<VocalParams>, customPreset?: string) => {
     if (!settings) return
     const next: VocalParams = { ...settings.vocal, ...patch }
-    const nextPreset = customPreset !== undefined ? customPreset : settings.vocalPreset
+    const nextPreset = customPreset ?? settings.vocalPreset
     setSettings({ ...settings, vocal: next, vocalPreset: nextPreset })
     api.setVocalParams(next, nextPreset).catch((e) => showToast(String(e)))
   }
@@ -421,7 +421,6 @@ export function useStage() {
     speakerMode,
     speakerDevices,
     speakerTarget,
-    speakerChoice,
     setSpeakerChoice,
     speakerPercent,
     changeSpeakerVolume,

@@ -70,15 +70,14 @@ input[type='range'].lyra-slider::-webkit-slider-thumb:hover {
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.10);
     color-scheme: dark;
   }
+  .panel-scroll {
+    @apply min-h-0 overflow-y-auto scroll-py-5 px-4 py-5;
+    mask-image: linear-gradient(transparent, black 14px, black calc(100% - 14px), transparent);
+  }
   .panel button:disabled { @apply opacity-40; }
   .panel-action { @apply rounded-full px-3 py-1.5 hover:bg-white/[0.08]; }
   .panel-confirm { @apply rounded-full px-3 py-1.5 hover:bg-amber-300/20; }
-  .panel button[aria-pressed] { @apply rounded-xl px-3 py-2 text-white/65 hover:text-white hover:bg-white/[0.07] transition-all; }
-  .stage-icon[aria-pressed=true], .panel button[aria-pressed=true], .panel-confirm {
+  .stage-icon[aria-pressed=true], .panel-confirm {
     @apply bg-amber-300/[0.15] text-amber-200 shadow-[inset_0_0_0_1px_rgba(253,230,138,0.28)];
   }
-  .panel label { @apply flex gap-4 items-center whitespace-nowrap; }
-  .panel select { @apply flex-1 min-w-0 bg-white/[0.05] hover:bg-white/[0.08] border border-white/[0.08] rounded-xl px-3 py-1.5 text-white/85 outline-none focus:border-amber-300/40 transition-colors; }
-  .panel option { background: #0c0f18; }
-  .panel summary { cursor: pointer; }
 }

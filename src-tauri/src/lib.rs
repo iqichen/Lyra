@@ -106,7 +106,6 @@ impl MediaState {
 }
 
 struct AppState {
-    stage_fullscreen_restore: Mutex<Option<StageFullscreenRestore>>,
     settings: Mutex<AppSettings>,
     media: Mutex<MediaState>,
     active_track_gen: AtomicU64,
@@ -272,6 +271,15 @@ fn toggle_click_through_impl(app: &AppHandle, state: &AppState, locked: bool) {
 }
 
 fn set_overlay_hidden_impl(app: &AppHandle, state: &AppState, hidden: bool) {
+    if !hidden {
+        if let Some(stage) = app.get_webview_window("stage") {
+            if stage.is_visible().unwrap_or(false) && !stage.is_minimized().unwrap_or(false)
+                && stage.minimize().is_err()
+            {
+                return;
+            }
+        }
+    }
     let updated = {
         let mut s = state.settings.lock().unwrap();
         s.overlay_hidden = hidden;
@@ -320,7 +328,15 @@ fn set_overlay_surface_impl(app: &AppHandle, state: &AppState, surface: String) 
     updated
 }
 
+fn hide_overlay_for_stage(app: &AppHandle, state: &AppState) {
+    let hidden = state.settings.lock().unwrap().overlay_hidden;
+    if !hidden || app.get_webview_window("overlay").is_some_and(|w| w.is_visible().unwrap_or(false)) {
+        set_overlay_hidden_impl(app, state, true);
+    }
+}
+
 fn enter_ktv_impl(app: &AppHandle, state: &AppState) {
+    hide_overlay_for_stage(app, state);
     let was_active = state.ktv_active.swap(true, Ordering::AcqRel);
     if let Some(stage) = app.get_webview_window("stage") {
         let _ = stage.show();
@@ -367,225 +383,85 @@ fn exit_ktv_impl(app: &AppHandle, state: &AppState) {
     let _ = app.emit("lyra://mode", false);
 }
 
-#[cfg(not(windows))]
-type StageFullscreenRestore = (i32, i32, u32, u32);
+#[tauri::command]
+fn is_stage_fullscreen(app: AppHandle) -> Result<bool, String> {
+    let stage = app.get_webview_window("stage").ok_or("Stage unavailable")?;
+    stage.is_fullscreen().map_err(|e| e.to_string())
+}
 
-#[cfg(windows)]
-struct StageFullscreenRestore {
-    rect: (i32, i32, i32, i32),
-    was_maximized: bool,
-    style: i32,
-    ex_style: i32,
+#[tauri::command]
+fn toggle_stage_fullscreen(app: AppHandle) -> Result<bool, String> {
+    let stage = app.get_webview_window("stage").ok_or("Stage unavailable")?;
+    // tao must know we're fullscreen before WM_NCCALCSIZE computes shadow insets.
+    let entering = !stage.is_fullscreen().map_err(|e| e.to_string())?;
+    stage.set_fullscreen(entering).map_err(|e| e.to_string())?;
+    stage.is_fullscreen().map_err(|e| e.to_string())
 }
 
 #[cfg(windows)]
-mod stage_fullscreen {
-    use super::StageFullscreenRestore;
-    use windows::core::Result;
+fn stage_restored(pending: &AtomicBool, event: &WindowEvent, minimized: bool) -> bool {
+    // WM_SIZE can precede the focus notification on both minimize and restore.
+    if minimized {
+        pending.store(true, Ordering::Relaxed);
+        return false;
+    }
+    matches!(event, WindowEvent::Focused(true)) && pending.swap(false, Ordering::Relaxed)
+}
+
+#[cfg(all(windows, test))]
+mod stage_tests {
+    use super::*;
+
+    #[test]
+    fn popup_focus_and_resize_do_not_refresh_the_taskbar() {
+        let pending = AtomicBool::new(false);
+        let resized = WindowEvent::Resized(tauri::PhysicalSize::new(3840, 2160));
+        for event in [WindowEvent::Focused(false), resized, WindowEvent::Focused(true)] {
+            assert!(!stage_restored(&pending, &event, false));
+        }
+    }
+
+    #[test]
+    fn minimize_refreshes_the_taskbar_only_once_after_restore() {
+        let pending = AtomicBool::new(false);
+        let focus = WindowEvent::Focused(true);
+        // Windows also reports non-zero client sizes for minimized windows.
+        let small = WindowEvent::Resized(tauri::PhysicalSize::new(314, 50));
+        let full = WindowEvent::Resized(tauri::PhysicalSize::new(3840, 2160));
+        assert!(!stage_restored(&pending, &small, true));
+        assert!(!stage_restored(&pending, &WindowEvent::Focused(false), true));
+        assert!(!stage_restored(&pending, &full, false));
+        assert!(stage_restored(&pending, &focus, false));
+        assert!(!stage_restored(&pending, &WindowEvent::Focused(false), false));
+        assert!(!stage_restored(&pending, &focus, false));
+    }
+}
+
+#[cfg(windows)]
+fn refresh_fullscreen_taskbar(stage: &tauri::WebviewWindow) {
     use windows::Win32::{
-        Foundation::{HWND, RECT},
-        Graphics::{Dwm::*, Gdi::*},
+        Foundation::HWND,
         System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
-        UI::{Shell::{ITaskbarList2, TaskbarList}, WindowsAndMessaging::*},
+        UI::Shell::{ITaskbarList2, TaskbarList},
     };
 
-    fn fullscreen_styles(style: i32, ex_style: i32) -> (i32, i32) {
-        let frame = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
-            | WS_SYSMENU | WS_BORDER | WS_DLGFRAME | WS_MAXIMIZE;
-        let edges = WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE;
-        ((style & !(frame.0 as i32)) | WS_POPUP.0 as i32, ex_style & !(edges.0 as i32))
-    }
-
-    unsafe fn bounds(hwnd: HWND) -> Result<(RECT, MONITORINFO)> {
-        let mut rect = RECT::default();
-        GetWindowRect(hwnd, &mut rect)?;
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).ok()?;
-        Ok((rect, info))
-    }
-
-    unsafe fn mark(hwnd: HWND, fullscreen: bool) {
-        let list: Result<ITaskbarList2> = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER);
-        if let Ok(list) = list {
-            if list.HrInit().is_ok() {
-                let _ = list.MarkFullscreenWindow(hwnd, fullscreen);
-            }
-        }
-    }
-
-    unsafe fn set_frame(hwnd: HWND, style: i32, ex_style: i32, fullscreen: bool) {
-        SetWindowLongW(hwnd, GWL_STYLE, style);
-        SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style);
-        set_dwm_frame(hwnd, fullscreen);
-    }
-
-    unsafe fn set_dwm_frame(hwnd: HWND, fullscreen: bool) {
-        let (corner, color) = if fullscreen {
-            (DWMWCP_DONOTROUND, DWMWA_COLOR_NONE)
-        } else {
-            (DWMWCP_DEFAULT, DWMWA_COLOR_DEFAULT)
-        };
-        // Older Windows versions may reject these attributes.
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
-            std::ptr::from_ref(&corner).cast(), std::mem::size_of_val(&corner) as u32);
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR,
-            std::ptr::from_ref(&color).cast(), std::mem::size_of_val(&color) as u32);
-    }
-
-    pub unsafe fn enter(hwnd: HWND) -> Result<StageFullscreenRestore> {
-        let (rect, info) = bounds(hwnd)?;
-        let screen = info.rcMonitor;
-        let style = GetWindowLongW(hwnd, GWL_STYLE);
-        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-        let was_maximized = IsZoomed(hwnd).as_bool();
-        let rect = if was_maximized {
-            let mut placement = WINDOWPLACEMENT {
-                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-                ..Default::default()
-            };
-            GetWindowPlacement(hwnd, &mut placement)?;
-            let r = placement.rcNormalPosition;
-            // Normal placement uses workspace coordinates for non-tool windows.
-            let (dx, dy) = if ex_style & WS_EX_TOOLWINDOW.0 as i32 == 0 {
-                (info.rcWork.left - screen.left, info.rcWork.top - screen.top)
-            } else {
-                (0, 0)
-            };
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-            (r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top)
-        } else {
-            (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
-        };
-        let saved = StageFullscreenRestore { rect, was_maximized, style, ex_style };
-        let (style, ex_style) = fullscreen_styles(style, ex_style);
-        set_frame(hwnd, style, ex_style, true);
-        if let Err(err) = SetWindowPos(hwnd, HWND_TOP, screen.left, screen.top,
-            screen.right - screen.left, screen.bottom - screen.top,
-            SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW)
-        {
-            let _ = leave(hwnd, &saved);
-            return Err(err);
-        }
-        let _ = SetForegroundWindow(hwnd);
-        mark(hwnd, true);
-        Ok(saved)
-    }
-
-    fn restored_styles(saved: &StageFullscreenRestore, keep_zoom: bool) -> (i32, i32) {
-        // Let ShowWindow perform the maximize transition after restoring normal bounds.
-        let zoom = WS_MAXIMIZE.0 as i32;
-        let style = if keep_zoom { saved.style | zoom } else { saved.style & !zoom };
-        (style, saved.ex_style)
-    }
-
-    pub unsafe fn leave(hwnd: HWND, saved: &StageFullscreenRestore) -> Result<()> {
-        mark(hwnd, false);
-        let (style, ex_style) = restored_styles(saved, false);
-        set_frame(hwnd, style, ex_style, false);
-        let (x, y, w, h) = saved.rect;
-        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW;
-        SetWindowPos(hwnd, HWND_TOP, x, y, w, h, flags)?;
-        if saved.was_maximized {
-            let _ = ShowWindow(hwnd, SW_MAXIMIZE);
-        }
-        Ok(())
-    }
-
-    pub unsafe fn reassert(hwnd: HWND) {
-        let style = GetWindowLongW(hwnd, GWL_STYLE);
-        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-        let (fs_style, fs_ex_style) = fullscreen_styles(style, ex_style);
-        if (style, ex_style) != (fs_style, fs_ex_style) {
-            set_frame(hwnd, fs_style, fs_ex_style, true);
-        } else {
-            set_dwm_frame(hwnd, true);
-        }
-        if let Ok((rect, info)) = bounds(hwnd) {
-            let screen = info.rcMonitor;
-            if rect != screen {
-                let _ = SetWindowPos(hwnd, HWND_TOP, screen.left, screen.top,
-                    screen.right - screen.left, screen.bottom - screen.top,
-                    SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
-            }
-        }
-        mark(hwnd, true);
-    }
-
-    #[test]
-    fn restore_frame_before_remaximizing_or_keep_external_zoom() {
-        let normal = (WS_VISIBLE | WS_OVERLAPPEDWINDOW).0 as i32;
-        let maximized = normal | WS_MAXIMIZE.0 as i32;
-        let ex = (WS_EX_WINDOWEDGE | WS_EX_APPWINDOW).0 as i32;
-        let saved = StageFullscreenRestore {
-            rect: (-1200, 40, 960, 720),
-            was_maximized: true,
-            style: maximized,
-            ex_style: ex,
-        };
-        assert_eq!(restored_styles(&saved, false), (normal, ex));
-        assert_eq!(restored_styles(&saved, true), (maximized, ex));
-    }
-
-    #[test]
-    fn fullscreen_removes_only_frame_bits() {
-        let keep = WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
-        let style = keep | WS_OVERLAPPEDWINDOW | WS_MAXIMIZE;
-        let ex = WS_EX_APPWINDOW | WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE
-            | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE;
-        assert_eq!(fullscreen_styles(style.0 as i32, ex.0 as i32),
-            ((keep | WS_POPUP).0 as i32, WS_EX_APPWINDOW.0 as i32));
-    }
-}
-
-#[cfg(not(windows))]
-fn stage_monitor(stage: &tauri::WebviewWindow) -> Result<tauri::Monitor, String> {
-    stage.current_monitor().ok().flatten()
-        .or_else(|| stage.primary_monitor().ok().flatten())
-        .ok_or_else(|| "No stage monitor available".to_string())
-}
-
-#[tauri::command]
-fn is_stage_fullscreen(state: State<'_, Arc<AppState>>) -> bool {
-    state.stage_fullscreen_restore.lock().unwrap().is_some()
-}
-
-#[tauri::command]
-fn toggle_stage_fullscreen(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<bool, String> {
-    let stage = app.get_webview_window("stage").ok_or("Stage unavailable")?;
-    let mut restore = state.stage_fullscreen_restore.lock().unwrap();
-    let entering = restore.is_none();
-    #[cfg(windows)]
+    // After a minimize/restore, Explorer can leave the taskbar above a fullscreen
+    // window. It ignores a duplicate "true". Refresh only the Shell's marker.
+    let Ok(hwnd) = stage.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(hwnd.0);
+    // This runs on the COM-initialized WebView2 UI thread.
     unsafe {
-        let hwnd = windows::Win32::Foundation::HWND(stage.hwnd().map_err(|e| e.to_string())?.0);
-        if let Some(saved) = restore.as_ref() {
-            stage_fullscreen::leave(hwnd, saved).map_err(|e| e.to_string())?;
-            *restore = None;
-        } else {
-            *restore = Some(stage_fullscreen::enter(hwnd).map_err(|e| e.to_string())?);
+        let Ok(list) = CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_INPROC_SERVER)
+        else {
+            return;
+        };
+        if list.HrInit().is_ok() {
+            let _ = list.MarkFullscreenWindow(hwnd, false);
+            let _ = list.MarkFullscreenWindow(hwnd, true);
         }
     }
-    #[cfg(not(windows))]
-    {
-        let mut saved = None;
-        let (x, y, w, h) = if let Some(bounds) = *restore {
-            bounds
-        } else {
-            let pos = stage.outer_position().map_err(|e| e.to_string())?;
-            let size = stage.outer_size().map_err(|e| e.to_string())?;
-            saved = Some((pos.x, pos.y, size.width, size.height));
-            let monitor = stage_monitor(&stage)?;
-            let pos = monitor.position();
-            let size = monitor.size();
-            (pos.x, pos.y, size.width, size.height)
-        };
-        stage.set_position(PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
-        stage.set_size(tauri::PhysicalSize::new(w, h)).map_err(|e| e.to_string())?;
-        *restore = saved;
-    }
-    Ok(entering)
 }
 
 #[tauri::command]
@@ -625,11 +501,6 @@ fn enter_ktv_mode(app: AppHandle, state: State<'_, Arc<AppState>>) -> AudioTelem
 }
 
 #[tauri::command]
-fn exit_ktv_mode(app: AppHandle, state: State<'_, Arc<AppState>>) {
-    exit_ktv_impl(&app, &state);
-}
-
-#[tauri::command]
 fn set_click_through(app: AppHandle, state: State<'_, Arc<AppState>>, locked: bool) {
     toggle_click_through_impl(&app, &state, locked);
 }
@@ -637,14 +508,6 @@ fn set_click_through(app: AppHandle, state: State<'_, Arc<AppState>>, locked: bo
 #[tauri::command]
 fn set_overlay_hidden(app: AppHandle, state: State<'_, Arc<AppState>>, hidden: bool) {
     set_overlay_hidden_impl(&app, &state, hidden);
-}
-
-#[tauri::command]
-fn save_overlay_position(state: State<'_, Arc<AppState>>, x: i32, y: i32) {
-    let mut s = state.settings.lock().unwrap();
-    s.overlay_x = Some(x);
-    s.overlay_y = Some(y);
-    save_settings(&s);
 }
 
 #[tauri::command]
@@ -676,19 +539,6 @@ fn set_bilingual(app: AppHandle, state: State<'_, Arc<AppState>>, enabled: bool)
     let updated = {
         let mut s = state.settings.lock().unwrap();
         s.bilingual = enabled;
-        save_settings(&s);
-        s.clone()
-    };
-    emit_settings(&app, &updated);
-    sync_tray_menu(&app, &state);
-    updated
-}
-
-#[tauri::command]
-fn set_font_size(app: AppHandle, state: State<'_, Arc<AppState>>, size: u32) -> AppSettings {
-    let updated = {
-        let mut s = state.settings.lock().unwrap();
-        s.font_size = size.clamp(24, 60);
         save_settings(&s);
         s.clone()
     };
@@ -868,46 +718,32 @@ async fn set_audio_devices(
         save_settings(&s);
         s.clone()
     };
-    emit_settings(&app, &updated);
-
-    let audio = state.audio.clone();
-    audio.update_params(&updated.vocal);
-    let ktv_on = state.ktv_active.load(Ordering::Relaxed);
-
-    let telemetry = tauri::async_runtime::spawn_blocking(move || {
-        if ktv_on {
-            let _ = audio.start_with_timeout(
-                updated.input_device.as_deref(),
-                updated.output_device.as_deref(),
-                updated.bgm_device.as_deref(),
-                updated.exclusive_mode,
-                Duration::from_secs(4),
-            );
-        }
-        audio.telemetry()
-    })
-    .await
-    .map_err(|e| format!("切换设备失败: {e}"))?;
-
-    let _ = app.emit_to("stage", "lyra://audio-telemetry", &telemetry);
-    Ok(telemetry)
+    restart_audio_devices(app, state, updated, "切换设备失败").await
 }
 
 #[tauri::command]
-async fn set_exclusive_config(
+async fn set_bgm_device(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
-    exclusive_mode: bool,
     bgm_device: Option<String>,
 ) -> Result<AudioTelemetry, String> {
     let updated = {
         let mut s = state.settings.lock().unwrap();
         s.vocal.monitor_enabled = false;
-        s.exclusive_mode = exclusive_mode;
+        s.exclusive_mode = true;
         s.bgm_device = bgm_device.filter(|v| !v.is_empty());
         save_settings(&s);
         s.clone()
     };
+    restart_audio_devices(app, state, updated, "切换独占配置失败").await
+}
+
+async fn restart_audio_devices(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    updated: AppSettings,
+    error_context: &str,
+) -> Result<AudioTelemetry, String> {
     emit_settings(&app, &updated);
 
     let audio = state.audio.clone();
@@ -927,7 +763,7 @@ async fn set_exclusive_config(
         audio.telemetry()
     })
     .await
-    .map_err(|e| format!("切换独占配置失败: {e}"))?;
+    .map_err(|e| format!("{error_context}: {e}"))?;
 
     let _ = app.emit_to("stage", "lyra://audio-telemetry", &telemetry);
     Ok(telemetry)
@@ -1615,7 +1451,6 @@ pub fn run() {
     let (media_tx, media_rx) = mpsc::channel::<MediaCommand>();
 
     let state = Arc::new(AppState {
-        stage_fullscreen_restore: Mutex::new(None),
         settings: Mutex::new(initial_settings.clone()),
         media: Mutex::new(MediaState::default()),
         active_track_gen: AtomicU64::new(0),
@@ -1680,14 +1515,11 @@ pub fn run() {
             get_bootstrap,
             get_media_snapshot,
             enter_ktv_mode,
-            exit_ktv_mode,
             set_click_through,
             set_overlay_hidden,
-            save_overlay_position,
             adjust_offset_ms,
             reset_offset_ms,
             set_bilingual,
-            set_font_size,
             adjust_font_size,
             set_lyric_font,
             refresh_fonts,
@@ -1703,7 +1535,7 @@ pub fn run() {
             set_speaker_route,
             set_speaker_volume,
             set_audio_devices,
-            set_exclusive_config,
+            set_bgm_device,
             set_vocal_params,
             apply_voice_check,
             apply_vocal_preset,
@@ -1753,18 +1585,23 @@ pub fn run() {
             if let Some(stage) = app.get_webview_window("stage") {
                 let h_close = handle.clone();
                 let st_close = Arc::clone(&state_for_setup);
-                #[cfg(windows)]
                 let stage_window = stage.clone();
+                #[cfg(windows)]
+                let restore_pending = AtomicBool::new(false);
                 stage.on_window_event(move |event| {
-                    #[cfg(windows)]
-                    if matches!(event, WindowEvent::Focused(true)) {
-                        // A toggle can synchronously dispatch focus events while holding the lock.
-                        if let Ok(restore) = st_close.stage_fullscreen_restore.try_lock() {
-                            if restore.is_some() {
-                                if let Ok(hwnd) = stage_window.hwnd() {
-                                    unsafe { stage_fullscreen::reassert(windows::Win32::Foundation::HWND(hwnd.0)) };
-                                }
-                            }
+                    if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_)) {
+                        let minimized = stage_window.is_minimized().unwrap_or(false);
+                        #[cfg(windows)]
+                        if stage_restored(&restore_pending, event, minimized)
+                            && stage_window.is_fullscreen().unwrap_or(false)
+                            && stage_window.is_visible().unwrap_or(false)
+                        {
+                            refresh_fullscreen_taskbar(&stage_window);
+                        }
+                        if matches!(event, WindowEvent::Focused(true))
+                            && !minimized && stage_window.is_visible().unwrap_or(false)
+                        {
+                            hide_overlay_for_stage(&h_close, &st_close);
                         }
                     }
                     if let WindowEvent::CloseRequested { api, .. } = event {

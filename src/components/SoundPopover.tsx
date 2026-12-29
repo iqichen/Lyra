@@ -1,3 +1,5 @@
+import { formatSigned } from '../api'
+import { Sparkles } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { startPreviewCheck, type Stage } from './useStage'
 import { AdvancedSound } from './SoundControls'
@@ -95,41 +97,46 @@ function Calibration({ api, telemetry: t, playing, busy, settings, onApply, noti
     }
   }
 
+  const action = 'rounded-full px-2.5 py-1 text-[11px] bg-white/[0.06] hover:bg-white/[0.12] text-white/80 hover:text-white'
   return (
-    <section className="space-y-2 border-y border-white/[0.07] py-3">
-      <div className="flex justify-between items-center">
-        <button className="panel-action" disabled={pending || preparing || !!check || !t?.online || recording || busy} onClick={start}>
-          {preparing ? '准备采样…' : '20 秒量身调音'}
-        </button>
+    <section className="rounded-xl bg-white/[0.03] border border-white/[0.06] px-3 py-2.5 space-y-2">
+      <div className="flex items-center gap-2">
+        <Sparkles size={14} className="text-amber-300/80" />
+        <span className="mr-auto text-xs text-white/85">量身调音</span>
         {check ? (
-          <button
-            className="panel-action"
-            disabled={pending}
-            onClick={() => {
-              setCheck(null)
-              setResult(null)
-            }}
-          >
+          <button className={action} disabled={pending} onClick={() => {
+            setCheck(null)
+            setResult(null)
+          }}>
             取消
           </button>
         ) : (
-          settings.profile && (
-            <button className="panel-action" disabled={pending || recording || preparing} onClick={() => apply(null)}>
-              恢复校准前设置
+          <>
+            {settings.profile && (
+              <button className={action} title="恢复校准前设置" disabled={pending || recording || preparing} onClick={() => apply(null)}>
+                恢复
+              </button>
+            )}
+            <button
+              className={action}
+              title={recording ? '请先结束录音' : '自动暂停音乐和耳返，仅测量，不保存音频'}
+              disabled={pending || preparing || !t?.online || recording || busy}
+              onClick={start}
+            >
+              {preparing ? '准备采样…' : '开始 20s'}
             </button>
-          )
+          </>
         )}
       </div>
       {result ? (
         <>
           <p className="leading-relaxed text-white/70">
-            调音预览 · 建议增益 {result.gainDb} dB · 压缩
+            调音预览 · 建议增益 {formatSigned(result.gainDb)} dB · 压缩
             {result.compression < 0.2 ? '加强' : result.compression > 0.2 ? '减弱' : '不变'}
             <br />
-            去齿音 +{Math.round(result.deEss * 100)}% · 轻降噪 {result.reduction > 0 ? '+' : ''}
-            {result.reduction} dB
+            去齿音 {formatSigned(Math.round(result.deEss * 100))}% · 轻降噪 {formatSigned(result.reduction)} dB
             <br />
-            厚度 +{result.body} dB · 清亮度 {result.presence} dB
+            厚度 {formatSigned(result.body)} dB · 清亮度 {formatSigned(result.presence)} dB
           </p>
           <button className="panel-confirm w-full" disabled={pending} onClick={() => apply(result)}>
             应用此调音
@@ -145,18 +152,12 @@ function Calibration({ api, telemetry: t, playing, busy, settings, onApply, noti
           {stage + 1}/4 · {prompts[stage]} · {((stage + 1) * stageMs) / 1000 - seconds} 秒
           <div className="mt-2 rounded-full h-1 overflow-hidden bg-white/10">
             <div
-              className="bg-white/70 h-full"
+              className="bg-gradient-to-r from-amber-400/80 to-amber-200/95 h-full transition-all"
               style={{ width: ((seconds + 1) / ((stageMs / 1000) * prompts.length)) * 100 + '%' }}
             />
           </div>
         </div>
-      ) : (
-        <p className="text-[11px] leading-relaxed text-white/55">
-          {recording
-            ? '请先结束录音'
-            : '自动暂停音乐和耳返，依次安静、说话、轻唱、唱副歌。仅测量，不保存音频。'}
-        </p>
-      )}
+      ) : null}
     </section>
   )
 }
@@ -180,61 +181,72 @@ export function SoundPopover({ stage }: { stage: Stage }) {
     <section
       role="dialog"
       aria-label="声音预设"
-      className="panel absolute bottom-full mb-3 left-1 min-[900px]:left-4 min-[1280px]:left-6 w-[380px] max-w-[calc(100vw-24px)] max-h-[calc(100vh-168px)] overflow-y-auto lyra-scroll p-4 space-y-3.5"
+      className="panel absolute bottom-full mb-3 left-1 min-[900px]:left-4 min-[1280px]:left-6 w-[356px] max-w-[calc(100vw-24px)] max-h-[calc(100vh-168px)] flex flex-col"
     >
-      <div className="flex items-center gap-3">
-        <span className="mr-auto">人声预设</span>
-        <button
-          aria-pressed={settings.vocal.bypass}
-          onClick={() => updateVocal({ bypass: !settings.vocal.bypass })}
-        >
-          原声对比
-        </button>
-        <button className="panel-action" disabled={!savedMix} onClick={() => selectPreset('restore')}>
-          还原音色
-        </button>
-      </div>
-      <div className="grid grid-cols-4">
-        {groups.map((name) => (
-          <button key={name} aria-pressed={name === group} onClick={() => setGroup(name)}>
-            {name}
+      <div className="panel-scroll lyra-scroll space-y-3.5">
+        <div className="flex items-center gap-2">
+          <div role="radiogroup" aria-label="音色分类" className="flex-1 grid grid-cols-4 p-0.5 rounded-xl bg-white/[0.045] border border-white/[0.06]">
+            {groups.map((name) => (
+              <button
+                key={name}
+                role="radio"
+                aria-checked={name === group}
+                className={`h-7 rounded-[9px] ${name === group ? 'bg-white/[0.13] text-white font-medium' : 'text-white/50 hover:text-white/85'}`}
+                onClick={() => setGroup(name)}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+          <button
+            role="switch"
+            aria-checked={settings.vocal.bypass}
+            className={`h-8 px-2.5 rounded-xl text-xs border transition-colors ${settings.vocal.bypass
+              ? 'bg-amber-300/[0.14] border-amber-300/35 text-amber-100 shadow-[0_0_16px_rgba(251,191,36,0.12)]'
+              : 'bg-white/[0.045] border-white/[0.06] text-white/60 hover:text-white hover:bg-white/[0.08]'}`}
+            onClick={() => updateVocal({ bypass: !settings.vocal.bypass })}
+          >
+            原声
           </button>
-        ))}
+          {savedMix && (
+            <button className="text-white/60 hover:text-white" onClick={() => selectPreset('restore')}>还原</button>
+          )}
+        </div>
+        <div role="radiogroup" aria-label="音色" className="grid grid-cols-2 gap-2">
+          {presets.filter((p) => p.group === group).map((p) => {
+            const selected = !settings.vocal.bypass && settings.vocalPreset === p.id
+            return (
+              <button
+                key={p.id}
+                role="radio"
+                aria-checked={selected}
+                className={`relative min-w-0 rounded-xl px-3 py-2.5 text-left transition-all border ${selected
+                  ? 'bg-amber-300/[0.14] border-amber-300/35 text-amber-100 shadow-[0_0_20px_rgba(251,191,36,0.12)]'
+                  : 'bg-white/[0.035] hover:bg-white/[0.075] border-white/[0.05] text-white/85'}`}
+                onClick={() => selectPreset(p.id)}
+              >
+                {selected && <span className="absolute top-3 right-3 w-1.5 h-1.5 rounded-full bg-amber-300" />}
+                <span className="block text-[13px] font-medium leading-tight">{p.label}</span>
+                <small className={`block truncate text-[11px] mt-1 ${selected ? 'text-amber-200/70' : 'text-white/45'}`}>{p.desc}</small>
+              </button>
+            )
+          })}
+        </div>
+        <Calibration
+          api={stage.api}
+          telemetry={telemetry}
+          playing={!!stage.playback?.isPlaying}
+          busy={routeBusy}
+          settings={settings}
+          notify={showToast}
+          onApply={(next) => {
+            stage.setSettings(next)
+            stage.setSavedMix(null)
+            setGroup(presets.find((p) => p.id === next.vocalPreset)?.group ?? group)
+          }}
+        />
+        <AdvancedSound stage={stage} settings={settings} />
       </div>
-      <div className="grid grid-cols-2 gap-1">
-        {presets
-          .filter((p) => p.group === group)
-          .map((p) => (
-            <button
-              className="text-left"
-              key={p.id}
-              aria-pressed={!settings.vocal.bypass && settings.vocalPreset === p.id}
-              onClick={() => selectPreset(p.id)}
-            >
-              {p.label}
-              <small className="block text-white/50">{p.desc}</small>
-            </button>
-          ))}
-      </div>
-      <Calibration
-        api={stage.api}
-        telemetry={telemetry}
-        playing={!!stage.playback?.isPlaying}
-        busy={routeBusy}
-        settings={settings}
-        notify={showToast}
-        onApply={(next) => {
-          stage.setSettings(next)
-          stage.setSavedMix(null)
-          setGroup(presets.find((p) => p.id === next.vocalPreset)?.group ?? group)
-        }}
-      />
-      <div className="flex justify-between">
-        <button className="panel-action" onClick={() => stage.api.openRecordingsDir().catch((e) => showToast(String(e)))}>
-          录音文件夹
-        </button>
-      </div>
-      <AdvancedSound stage={stage} settings={settings} />
     </section>
   )
 }

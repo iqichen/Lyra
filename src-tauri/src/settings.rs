@@ -26,6 +26,8 @@ fn read_settings(path: &std::path::Path) -> AppSettings {
             parsed.vocal.monitor_enabled = false;
             // Overlay visibility is session-only, including for legacy settings.
             parsed.overlay_hidden = true;
+            parsed.exclusive_mode = true;
+            parsed.bilingual = true;
             // Retire legacy names without rewriting anyone's saved sound.
             match parsed.vocal_preset.as_str() {
                 "warm" => parsed.vocal_preset = crate::models::DEFAULT_PRESET.into(),
@@ -156,11 +158,14 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let path = dir.join("settings.json");
         let mut s = read_settings(&path);
+        assert!(s.exclusive_mode && s.bilingual);
         assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume), (0.5, 0.5));
         assert_eq!(s.master_volume, 50);
         let mut legacy = serde_json::to_value(&s).unwrap();
         legacy.as_object_mut().unwrap().remove("masterVolume");
         legacy["overlayHidden"] = false.into();
+        legacy["exclusiveMode"] = false.into();
+        legacy["bilingual"] = false.into();
         let v = legacy["vocal"].as_object_mut().unwrap();
         v.remove("monitorVolume");
         v.remove("bgmVolume");
@@ -168,6 +173,7 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
         s = read_settings(&path);
         assert!(s.overlay_hidden);
+        assert!(s.exclusive_mode && s.bilingual);
         assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume, s.vocal.gain_db), (0.5, 0.5, 11.));
         assert_eq!(s.master_volume, 50);
         for (master, voice, bgm) in [(76, 0.63, 0.37), (0, 0., 1.2), (100, 1., 0.), (120, 0., 0.)] {

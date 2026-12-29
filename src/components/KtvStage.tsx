@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from 'react'
 import { isTauri } from '@tauri-apps/api/core'
 import {
   ChevronUp, Minus, Plus, Maximize2, Minimize2, X, SkipBack, Play, Pause, SkipForward,
-  Headphones, Speaker, Volume2, VolumeX, Mic, Captions, Search, SlidersHorizontal,
+  Headphones, Speaker, Volume2, VolumeX, Mic, Captions, SlidersHorizontal,
 } from 'lucide-react'
-import { api, formatTime } from '../api'
+import { version } from '../../package.json'
+import { api, formatSigned, formatTime } from '../api'
 import { useStage, type Stage } from './useStage'
 import { StageBackground } from './StageBackground'
 import { LyricsCanvas } from './LyricsCanvas'
@@ -84,12 +85,12 @@ export function KtvStage() {
   const stage = useStage()
   const { playback, settings, telemetry: t, monitorOn, speakerMode, latencyMs, showToast, clock } = stage
   const offsetMs = settings?.offsetMs ?? 0
-  const offsetSec = `${offsetMs > 0 ? '+' : ''}${(offsetMs / 1000).toFixed(1)}s`
+  const offsetSec = formatSigned(offsetMs / 1000, 1) + 's'
   const VolumeIcon = stage.speakerPercent === 0 ? VolumeX : Volume2
   const [panel, setPanel] = useState<Panel>(null)
+  const [focusNonce, setFocusNonce] = useState(0)
   const openPicker = useCallback(() => setPanel('picker'), [])
   const closePicker = useCallback(() => setPanel((p) => (p === 'picker' ? null : p)), [])
-  const close = () => setPanel(null)
   const chrome = useChrome(!!playback?.isPlaying && monitorOn && !panel)
   const native = isTauri()
   const visible = !!settings && !settings.overlayHidden
@@ -102,19 +103,23 @@ export function KtvStage() {
   const { fullscreen, handleToggleFullscreen } = stage
   const drag = fullscreen ? {} : { 'data-tauri-drag-region': true }
   const format = t?.outputFormat?.trim().replace(' bit', '-bit')
+  const quality = format === '—' ? '' : format
+  const delay = (monitorOn && latencyMs != null ? latencyMs : 0).toFixed(1) + ' ms'
   const status = t?.recovering
     ? '重连中…'
     : !t?.online
       ? '未连接'
-      : monitorOn && latencyMs != null
-        ? (t.exclusiveActive ? '双独占 · ' : '') + latencyMs.toFixed(1) + ' ms'
-        : (t.exclusiveActive ? '双独占' : '已就绪') + (format && format !== '—' ? ' · ' + format : '')
+      : [quality, delay].filter(Boolean).join(' · ')
+  const toggleOverlay = async () => {
+    if (native) await api.currentWindow().minimize()
+    await stage.api.setOverlayHidden(false)
+  }
   const toggleEngine = () => setPanel(panel === 'engine' ? null : 'engine')
 
   useEffect(() => {
     const outside = (e: PointerEvent) => {
       if (e.target instanceof Element && !e.target.closest('.panel, [data-panel]')) {
-        setPanel((p) => (p === 'picker' ? p : null))
+        setPanel(null)
       }
     }
     window.addEventListener('pointerdown', outside)
@@ -124,7 +129,7 @@ export function KtvStage() {
   }, [])
 
   return (
-    <div className="stage relative w-full h-full overflow-hidden select-none text-sm text-white/70">
+    <div className="stage relative flex flex-col w-full h-full overflow-hidden select-none text-sm text-white/70">
       <StageBackground coverUrl={stage.coverUrl} vocalEnergy={stage.vocalEnergy} />
       <LyricsCanvas
         key={playback?.trackGeneration}
@@ -135,21 +140,34 @@ export function KtvStage() {
         fontFamily={stage.fontFamily}
         ktvActive={stage.ktvActive}
         handleLyricSeek={stage.handleLyricSeek}
-        openPicker={openPicker}
+        openPicker={() => setFocusNonce(n => n + 1)}
         hasSong={!!playback?.title}
       />
       <header
         {...drag}
-        className="relative z-20 h-14 px-4 min-[760px]:px-6 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center whitespace-nowrap"
+        className="absolute inset-x-0 top-0 z-20 h-14 min-[900px]:h-16 px-2 min-[760px]:px-6 grid grid-cols-[1fr_clamp(140px,calc(100%_-_540px),460px)_1fr] items-center gap-3 whitespace-nowrap"
         style={{ background: 'linear-gradient(to bottom, rgba(6,7,11,0.52) 0%, rgba(6,7,11,0.16) 68%, transparent 100%)' }}
       >
-        <div {...drag} className="flex gap-2.5 min-[760px]:gap-4 items-center min-w-0 pr-3 min-[760px]:pr-5">
-          <strong {...drag} className="tracking-[.34em] text-white/90">
-            LYRA
-          </strong>
-          <span className="text-white/30">/</span>
+        <div {...drag} className="flex items-center gap-2.5 min-[900px]:gap-3.5 min-w-0 max-[760px]:text-xs">
+          <svg width="76" height="20" viewBox="0 0 114 30" fill="none" role="img" aria-label="LYRA" className="shrink-0 pointer-events-none">
+            <defs>
+              <linearGradient id="lyra-logo-dot" x1="99" y1="6" x2="99" y2="25" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#FEF3C7" />
+                <stop offset="100%" stopColor="#F59E0B" />
+              </linearGradient>
+            </defs>
+            <path d="M2 6H5.1V21.9H15.2V24.6H2V6Z" fill="rgba(255,255,255,0.94)" />
+            <path d="M27.8 6H31.3L37.4 15.1L43.5 6H47L39 17.6V24.6H35.9V17.6L27.8 6Z" fill="rgba(255,255,255,0.94)" />
+            <path d="M59.5 6H68.8C73.1 6 75.8 8.3 75.8 11.9C75.8 14.8 74.1 16.9 71.1 17.6L76.3 24.6H72.7L67.8 17.9H62.6V24.6H59.5V6ZM68.4 15.3C71.1 15.3 72.7 14 72.7 11.9C72.7 9.8 71.1 8.6 68.4 8.6H62.6V15.3H68.4Z" fill="rgba(255,255,255,0.94)" />
+            <path d="M97.4 6H100.7L110.2 24.6H106.8L99 9.2L91.3 24.6H87.9L97.4 6Z" fill="rgba(255,255,255,0.96)" />
+            <circle cx="99.05" cy="19.6" r="2.2" fill="url(#lyra-logo-dot)" />
+          </svg>
+          <span {...drag} className="max-[760px]:-mx-1.5 text-[10px] min-[760px]:text-[11px] font-mono tracking-normal text-white/35 shrink-0">v{version}</span>
+          <SongPicker focusNonce={focusNonce} open={panel === 'picker'} onOpen={openPicker} close={closePicker} playback={playback} notify={showToast} />
+        </div>
+        <div {...drag} className="flex flex-col items-center justify-center min-w-0 leading-tight">
           <div
-            className="min-w-0 truncate"
+            className="w-full max-w-[200px] min-[860px]:max-w-[320px] min-[1280px]:max-w-[460px] truncate text-center text-white/85 font-medium text-xs min-[760px]:text-sm"
             title={
               playback
                 ? [
@@ -169,59 +187,65 @@ export function KtvStage() {
           >
             {[playback?.title, playback?.artist].filter(Boolean).join(' · ') || '等待播放'}
           </div>
-          <button
-            className="stage-icon"
-            title="点歌"
-            data-panel
-            aria-expanded={panel === 'picker'}
-            onClick={() => setPanel(panel === 'picker' ? null : 'picker')}
-          >
-            <Search size={17} />
-          </button>
+          <div className="pointer-events-none select-none mt-0.5 flex items-center justify-center gap-1.5 text-[10px] min-[900px]:text-[11px] font-mono tabular-nums text-white/40">
+            <i className={'dot shrink-0 ' + (monitorOn ? 'bg-amber-300 animate-pulse' : 'bg-white/30')} />
+            <span>
+              {monitorOn && t?.online && !t.recovering ? (
+                <>
+                  {quality && quality + ' · '}
+                  <span className="text-amber-200/80">{delay}</span>
+                </>
+              ) : status}
+            </span>
+          </div>
         </div>
-        <button
-          disabled={!settings}
-          className="flex gap-2 items-center text-xs tabular-nums rounded-full px-3 py-1.5 hover:bg-white/[0.07] transition-colors"
-          data-panel
-          onClick={toggleEngine}
-          title="音频引擎与歌词设置"
-        >
-          <i className={'dot ' + (monitorOn ? 'bg-amber-300 animate-pulse' : 'bg-white/40')} />
-          {status}
-        </button>
-        <div {...drag} className="flex items-center justify-end gap-0.5 min-[900px]:gap-1.5 text-xs">
+        <div {...drag} className="flex h-full items-center justify-end min-w-0 gap-1 min-[1000px]:gap-1.5">
           <button
             disabled={!settings}
             className="stage-icon"
             title={visible ? '悬浮歌词：开' : '悬浮歌词：关'}
             aria-pressed={visible}
-            onClick={() => stage.api.setOverlayHidden(visible).catch(report)}
+            onClick={() => toggleOverlay().catch(report)}
           >
             <Captions size={18} />
           </button>
-          <button className="stage-icon" data-panel disabled={!settings} title="音频与歌词设置" onClick={toggleEngine}>
-            <SlidersHorizontal size={17} />
-          </button>
-          <span className="h-3.5 w-px bg-white/[0.08] mx-1" />
-          <button className="stage-icon" disabled={!native} title="最小化" onClick={() => api.currentWindow().minimize()}>
+          <div className="relative flex h-full items-center shrink-0">
+            <button
+              className="stage-icon"
+              data-panel
+              disabled={!settings}
+              title="音频与歌词设置"
+              aria-expanded={panel === 'engine'}
+              onClick={toggleEngine}
+            >
+              <SlidersHorizontal size={17} />
+            </button>
+            {panel === 'engine' && <EnginePopover stage={stage} />}
+          </div>
+          <span className="h-3.5 w-px bg-white/[0.08] shrink-0 min-[800px]:mx-1" />
+          <button tabIndex={-1} className="stage-icon" disabled={!native} title="最小化" onClick={() => api.currentWindow().minimize()}>
             <Minus size={16} />
           </button>
           <button
             className="stage-icon"
             disabled={!native}
             title={fullscreen ? '退出全屏' : '全屏'}
-            onClick={handleToggleFullscreen}
+            tabIndex={-1}
+            onClick={e => {
+              e.currentTarget.blur()
+              void handleToggleFullscreen()
+            }}
           >
             {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
           </button>
-          <button className="stage-icon" disabled={!native} title="关闭" onClick={() => api.currentWindow().close()}>
+          <button tabIndex={-1} className="stage-icon" disabled={!native} title="关闭" onClick={() => api.currentWindow().close()}>
             <X size={17} />
           </button>
         </div>
       </header>
       <footer
         {...chrome.hover}
-        className={'absolute bottom-0 inset-x-0 z-10 pt-7 min-[900px]:pt-10 min-[1280px]:pt-12 pb-3.5 min-[900px]:pb-5 min-[1280px]:pb-6 px-4 min-[900px]:px-8 min-[1280px]:px-10 transition-opacity ' + chrome.fade}
+        className={'relative shrink-0 z-10 pt-7 min-[900px]:pt-10 min-[1280px]:pt-12 pb-3.5 min-[900px]:pb-5 min-[1280px]:pb-6 px-4 min-[900px]:px-8 min-[1280px]:px-10 transition-opacity ' + chrome.fade}
         style={{ background: 'linear-gradient(to top, rgba(6,7,11,0.72) 0%, rgba(6,7,11,0.28) 58%, transparent 100%)' }}
       >
         <div className="relative w-full max-w-[clamp(620px,62vw,1040px)] mx-auto flex flex-col gap-2 min-[900px]:gap-3">
@@ -246,7 +270,7 @@ export function KtvStage() {
                 onClick={() => setPanel(panel === 'sound' ? null : 'sound')}
               >
                 <span className="max-w-12 min-[740px]:max-w-20 truncate">{preset}</span>
-                {!t?.recording && <ChevronUp size={13} className={'shrink-0 transition-transform duration-150' + (panel === 'sound' ? ' rotate-180' : '')} />}
+                <ChevronUp size={13} className={'shrink-0 transition-transform duration-150' + (panel === 'sound' ? ' rotate-180' : '') + (t?.recording ? ' max-[739px]:hidden' : '')} />
                 {settings?.profile && (
                   <i className={'dot shrink-0 ' + (settings.profile.preset === settings.vocalPreset ? 'bg-emerald-300' : 'bg-amber-300')} />
                 )}
@@ -361,13 +385,10 @@ export function KtvStage() {
           {panel === 'sound' && <SoundPopover stage={stage} />}
         </div>
       </footer>
-      {panel === 'picker' && <div className="absolute inset-0 z-10 bg-black/25 backdrop-blur-[2px]" onClick={close} />}
-      {panel === 'engine' && <EnginePopover stage={stage} />}
-      <SongPicker open={panel === 'picker'} close={closePicker} playback={playback} notify={showToast} />
       {stage.toast && (
         <div
           role="status"
-          className="absolute z-30 top-16 left-1/2 -translate-x-1/2 text-xs bg-[#0B0E16]/75 backdrop-blur-xl border border-white/[0.10] shadow-[0_8px_28px_rgba(0,0,0,0.32)] text-white/90 rounded-full px-5 py-2 pointer-events-none break-all"
+          className="absolute z-30 top-[68px] left-1/2 -translate-x-1/2 text-[11px] leading-4 bg-[#0B0E16]/75 backdrop-blur-xl border border-white/[0.10] shadow-[0_8px_28px_rgba(0,0,0,0.32)] text-white/90 rounded-full px-4 py-1.5 pointer-events-none break-all"
         >
           {stage.toast}
         </div>

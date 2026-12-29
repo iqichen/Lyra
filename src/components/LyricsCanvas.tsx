@@ -25,7 +25,7 @@ const InactiveStageRow = React.memo(function InactiveStageRow({
     <button
       type="button"
       onClick={() => onSeek(line.startMs)}
-      className="group w-full text-center rounded-2xl px-6 py-3.5 transition-all duration-500 ease-out hover:!opacity-95 hover:!blur-0 hover:bg-white/[0.05]"
+      className="group w-full text-center rounded-2xl px-6 py-3.5 transition-all duration-500 ease-out hover:!opacity-95 hover:!blur-0 hover:bg-white/[0.05] focus:outline-none focus-visible:ring-1 focus-visible:ring-white/25"
       style={{
         opacity,
         filter: blurPx > 0 ? `blur(${blurPx}px)` : undefined,
@@ -70,7 +70,7 @@ const ActiveStageRow = React.memo(function ActiveStageRow({
     <button
       type="button"
       onClick={() => onSeek(line.startMs)}
-      className="group w-full text-center rounded-2xl px-6 py-4 transition-all duration-500 ease-out scale-[1.03] origin-center"
+      className="group w-full text-center rounded-2xl px-6 py-4 transition-all duration-500 ease-out scale-[1.03] origin-center focus:outline-none focus-visible:ring-1 focus-visible:ring-white/25"
       style={{ fontFamily }}
     >
       <div className="text-[clamp(24px,min(3.8vw,6.8vh),54px)] font-medium tracking-wide leading-[1.26] drop-shadow-[0_4px_22px_rgba(0,0,0,0.95)]">
@@ -173,7 +173,7 @@ export const LyricsCanvas = React.memo(function LyricsCanvas({
   }, [activeIdx, lines, bilingual, fontFamily, ktvActive])
 
   return (
-    <main className="absolute inset-x-0 inset-y-[clamp(74px,13vh,94px)] flex">
+    <main className="relative flex min-h-0 flex-1 mt-[clamp(74px,13vh,94px)]">
       {lines.length > 0 ? (
         <div className="lyra-scroll min-w-0 flex-1 overflow-y-auto [overflow-wrap:anywhere] px-8 lg:px-16 py-[calc(50vh-clamp(74px,13vh,94px))] [scrollbar-width:none] space-y-2.5 [mask-image:linear-gradient(to_bottom,transparent_0%,black_16%,black_84%,transparent_100%)]">
           <div className="max-w-[clamp(56rem,68vw,90rem)] mx-auto space-y-2.5">

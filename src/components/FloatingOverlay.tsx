@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Pause, Play, SkipBack, SkipForward } from 'lucide-react'
-import { api, clamp01, findActiveLineIndex } from '../api'
+import { api, clamp01, findActiveLineIndex, formatSigned } from '../api'
 import { PlaybackClock } from '../clock'
 import { useLyricFont } from '../fonts'
 import type { AppSettings, FontOption, LyricLine, LyricsPayload, PlaybackState } from '../types'
@@ -351,8 +351,8 @@ export function FloatingOverlay() {
 
   const adjustOffset = async (deltaMs: number) => {
     const updated = await api.adjustOffsetMs(deltaMs)
-    const sec = (updated.offsetMs / 1000).toFixed(1)
-    flashBadge(`歌词偏移 ${updated.offsetMs > 0 ? '+' : ''}${sec}s`)
+    const sec = formatSigned(updated.offsetMs / 1000, 1)
+    flashBadge(`歌词偏移 ${sec}s`)
   }
 
   const nudgeFontSize = async (deltaPx: number) => {

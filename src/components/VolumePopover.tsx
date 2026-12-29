@@ -26,18 +26,14 @@ export function VolumePopover({ stage }: { stage: Stage }) {
         display={`${Math.round(settings.vocal.monitorVolume * 100)}%`}
         onChange={(v) => updateVocal({ monitorVolume: v / 100 })}
       />
-      {(settings.exclusiveMode || speakerMode) ? (
-        <ControlSlider
-          label="伴奏音量"
-          value={Math.round((settings.vocal.bgmVolume ?? 0.5) * 100)}
-          min={0}
-          max={120}
-          display={`${Math.round((settings.vocal.bgmVolume ?? 0.5) * 100)}%`}
-          onChange={(v) => updateVocal({ bgmVolume: v / 100 })}
-        />
-      ) : (
-        <p className="text-[11px] text-white/55">伴奏音量仅在双独占或外放桥接时可调</p>
-      )}
+      <ControlSlider
+        label="伴奏音量"
+        value={Math.round((settings.vocal.bgmVolume ?? 0.5) * 100)}
+        min={0}
+        max={120}
+        display={`${Math.round((settings.vocal.bgmVolume ?? 0.5) * 100)}%`}
+        onChange={(v) => updateVocal({ bgmVolume: v / 100 })}
+      />
       {speakerMode && stage.telemetry?.feedbackLimited && (
         <p className="text-amber-200 text-[11px]" role="status">疑似啸叫，已自动降低人声约 12 dB，请拉低总音量并移开麦克风</p>
       )}

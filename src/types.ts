@@ -133,7 +133,7 @@ export interface PlaybackState {
   timestampMs: number
 }
 
-export interface LyricWord {
+interface LyricWord {
   text: string
   startMs: number
   durationMs: number

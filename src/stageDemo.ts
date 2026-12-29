@@ -276,11 +276,11 @@ export function createStageDemo(native: Api) {
         activeOutput: outputDevice ?? devices[2].name,
       })
     },
-    setExclusiveConfig: async (exclusiveMode, bgmDevice) => {
-      update({ exclusiveMode, bgmDevice })
+    setBgmDevice: async (bgmDevice) => {
+      update({ bgmDevice })
       return audio({
-        exclusiveActive: exclusiveMode,
-        bgmActive: exclusiveMode,
+        exclusiveActive: true,
+        bgmActive: true,
         activeBgm: bgmDevice ?? devices[1].name,
       })
     },
@@ -299,7 +299,6 @@ export function createStageDemo(native: Api) {
     setOverlayHidden: async (overlayHidden) => {
       update({ overlayHidden })
     },
-    setBilingual: async (bilingual) => update({ bilingual }),
     adjustOffsetMs: async (delta) => update({ offsetMs: settings.offsetMs + delta }),
     resetOffsetMs: async () => update({ offsetMs: 0 }),
     setRecording: async (recording) => {

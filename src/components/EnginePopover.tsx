@@ -1,147 +1,188 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import { Check, ChevronDown, FolderOpen, RefreshCw, Volume2 } from 'lucide-react'
 import type { Stage } from './useStage'
 
+type SelectProps = {
+  label: string
+  value: string
+  options: { id: string; label: string }[]
+  disabled?: boolean
+  up?: boolean
+  active?: boolean
+  openMenu: string | null
+  setOpenMenu: (label: string | null) => void
+  onChange: (id: string) => void
+}
+
+function GlassSelect({ label, value, options, disabled, up, active, openMenu, setOpenMenu, onChange }: SelectProps) {
+  const open = openMenu === label && !disabled
+  const selected = options.find((option) => option.id === value) ?? options[0]
+  const menu = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+
+  useLayoutEffect(() => {
+    if (!open || !menu.current) return
+    menu.current.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' })
+    menu.current.scrollIntoView({ block: 'nearest' })
+  }, [open])
+
+  return (
+    <div className="grid grid-cols-[62px_minmax(0,1fr)] items-center gap-2.5">
+      <span className="flex items-center gap-1.5 text-xs text-white/60">
+        {label}
+        {active !== undefined && (
+          <span
+            className={`dot ${active ? 'bg-emerald-400/90' : 'bg-white/25'}`}
+            title={active ? 'VB-Cable 伴奏已桥接' : 'VB-Cable 未连接'}
+          />
+        )}
+      </span>
+      <div
+        className="relative"
+        onBlur={(e) => {
+          if (open && !e.currentTarget.contains(e.relatedTarget)) setOpenMenu(null)
+        }}
+      >
+        <button
+          ref={trigger}
+          aria-label={label + ' ' + selected.label}
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          title={selected.label}
+          disabled={disabled}
+          className="w-full h-9 rounded-xl bg-white/[0.045] hover:bg-white/[0.08] border border-white/[0.08] px-3 flex items-center justify-between gap-2 text-xs text-white/85 transition-colors disabled:opacity-40"
+          onClick={() => setOpenMenu(open ? null : label)}
+        >
+          <span className="truncate">{selected.label}</span>
+          <ChevronDown size={13} className={`shrink-0 transition-transform duration-150 ${open ? 'rotate-180' : ''}`} />
+        </button>
+        {open && (
+          <div
+            ref={menu}
+            role="listbox"
+            aria-label={label}
+            className={`absolute left-0 right-0 z-30 rounded-xl border border-white/[0.11] bg-[#0D101B]/95 backdrop-blur-2xl shadow-[0_14px_36px_rgba(0,0,0,0.55)] p-1 max-h-48 overflow-y-auto lyra-scroll ${up ? 'bottom-full mb-1' : 'top-full mt-1'}`}
+          >
+            {options.map((option) => (
+              <button
+                key={option.id}
+                role="option"
+                aria-selected={option === selected}
+                title={option.label}
+                className={`w-full rounded-lg px-2.5 py-2 text-xs flex items-center justify-between gap-2 hover:bg-white/[0.08] ${option === selected ? 'bg-amber-300/[0.14] text-amber-200' : 'text-white/80'}`}
+                onClick={() => {
+                  setOpenMenu(null)
+                  trigger.current?.focus({ preventScroll: true })
+                  onChange(option.id)
+                }}
+              >
+                <span className="truncate">{option.label}</span>
+                {option === selected && <Check size={13} className="shrink-0" />}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+const action = 'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-white/60 hover:text-white hover:bg-white/[0.08] transition-colors'
+const folder = 'flex items-center justify-center gap-1.5 h-8 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-xs text-white/75 hover:text-white transition-colors'
+const heading = 'text-[11px] tracking-wider text-white/40'
+const deviceOption = ({ name }: { name: string }) => ({ id: name, label: name })
+const systemDefault = { id: '', label: '系统默认' }
+
 export function EnginePopover({ stage }: { stage: Stage }) {
+  const [openMenu, setOpenMenu] = useState<string | null>(null)
+  const menu = { openMenu, setOpenMenu }
   const {
-    api,
-    settings: s,
-    telemetry: t,
-    latencyMs,
-    inputDevices,
-    outputDevices,
-    fonts,
-    speakerMode,
-    setTelemetry,
-    showToast,
-    monitorOn,
-    micSilent,
+    api, settings: s, telemetry: t, inputDevices, outputDevices, fonts, speakerMode,
+    setTelemetry, showToast, monitorOn, micSilent, speakerDevices,
   } = stage
   if (!s) return null
   const report = (e: unknown) => showToast(String(e))
-  const cable = inputDevices.some((d) => /cable output|vb-audio|virtual cable/i.test(d.name))
-  const configure = (enabled: boolean, device: string | null) =>
-    api.setExclusiveConfig(enabled, device).then(setTelemetry).catch(report)
-  const deviceSelect = (label: string, input: boolean) => (
-    <label>
-      {label}
-      <select
-        disabled={speakerMode}
-        value={(input ? s.inputDevice : s.outputDevice) ?? ''}
-        onChange={(e) => {
-          const name = e.target.value || null
-          api
-            .setAudioDevices(input ? name : s.inputDevice, input ? s.outputDevice : name)
-            .then(setTelemetry)
-            .catch(report)
-        }}
-      >
-        <option value="">系统默认</option>
-        {(input ? inputDevices : outputDevices).map((d) => (
-          <option key={d.name}>{d.name}</option>
-        ))}
-      </select>
-    </label>
-  )
+  const warnings = [t?.error, t?.clipping && '声音过载，请降低增益', monitorOn && micSilent && '麦克风暂无输入信号'].filter(Boolean)
   return (
     <section
       role="dialog"
       aria-label="音频引擎与歌词设置"
-      className="panel absolute top-14 left-1/2 -translate-x-1/2 w-[416px] max-w-[calc(100vw-24px)] max-h-[calc(100vh-168px)] overflow-y-auto lyra-scroll p-5 space-y-4"
+      className="panel absolute top-full right-0 w-[368px] max-w-[calc(100vw-24px)] max-h-[calc(100vh-148px)] flex flex-col text-left whitespace-normal"
     >
-      <div className="space-y-3 border-b border-white/[0.07] pb-4">
-        <div className="flex justify-between items-center">
-          <button
+      <div className="panel-scroll lyra-scroll space-y-4">
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h3 className={heading}>音频设备</h3>
+            <div className="flex gap-1">
+              <button className={action} onClick={() => stage.refreshDevices().catch(report)}>
+                <RefreshCw size={12} />刷新
+              </button>
+              <button className={action} onClick={stage.handleTestTone}>
+                <Volume2 size={12} />{speakerMode ? '测试外放' : '测试耳机'}
+              </button>
+            </div>
+          </div>
+          <GlassSelect
+            {...menu}
+            label="麦克风"
             disabled={speakerMode}
-            aria-pressed={s.exclusiveMode}
-            onClick={() => configure(!s.exclusiveMode, s.bgmDevice)}
-          >
-            双独占极速模式 · {s.exclusiveMode ? '开' : '关'}
-          </button>
-          <span className="text-amber-300 tabular-nums">
-            {latencyMs == null ? '—' : latencyMs.toFixed(1) + ' ms'}
-          </span>
-        </div>
-        <p>
-          VB-Cable ·{' '}
-          {t?.bgmActive ? '伴奏已桥接 · ' + t.activeBgm : cable ? '未连接' : '未检测到，请参阅 SETUP.md'}
-        </p>
-        <label>
-          伴奏采集
-          <select
-            disabled={speakerMode || !s.exclusiveMode}
+            value={s.inputDevice ?? ''}
+            options={[systemDefault, ...inputDevices.map(deviceOption)]}
+            onChange={(id) => api.setAudioDevices(id || null, s.outputDevice).then(setTelemetry).catch(report)}
+          />
+          <GlassSelect
+            {...menu}
+            label="耳机"
+            disabled={speakerMode}
+            value={s.outputDevice ?? ''}
+            options={[systemDefault, ...outputDevices.map(deviceOption)]}
+            onChange={(id) => api.setAudioDevices(s.inputDevice, id || null).then(setTelemetry).catch(report)}
+          />
+          <GlassSelect
+            {...menu}
+            label="外放"
+            disabled={speakerMode || stage.switching || !speakerDevices.length}
+            value={stage.speakerTarget}
+            options={speakerDevices.length ? speakerDevices.map(deviceOption) : [{ id: '', label: '暂无可用设备' }]}
+            onChange={stage.setSpeakerChoice}
+          />
+          <GlassSelect
+            {...menu}
+            label="伴奏桥"
+            up
+            active={!!t?.bgmActive}
+            disabled={speakerMode}
             value={s.bgmDevice ?? ''}
-            onChange={(e) => configure(true, e.target.value || null)}
-          >
-            <option value="">自动选择 VB-Cable</option>
-            {inputDevices.map((d) => (
-              <option key={d.name}>{d.name}</option>
-            ))}
-          </select>
-        </label>
-      </div>
-      {deviceSelect('输入麦克风', true)}
-      {deviceSelect('输出耳机', false)}
-      <label>
-        外放设备
-        <select
-          disabled={speakerMode || stage.switching || !stage.speakerDevices.length}
-          value={stage.speakerTarget}
-          onChange={(e) => stage.setSpeakerChoice(e.target.value)}
-        >
-          {!stage.speakerDevices.length && <option value="">暂无可用设备</option>}
-          {stage.speakerDevices.map((d) => (
-            <option key={d.name}>{d.name}</option>
-          ))}
-        </select>
-      </label>
-      <div className="flex justify-between">
-        <button className="panel-action" onClick={() => stage.refreshDevices().catch(report)}>刷新设备</button>
-        <button className="panel-action" onClick={stage.handleTestTone}>{speakerMode ? '测试外放' : '测试耳机'}</button>
-      </div>
-      {t?.error && <p>{t.error}</p>}
-      {t?.clipping && <p>声音过载，请降低增益</p>}
-      {monitorOn && micSilent && <p>麦克风暂无输入信号</p>}
-      <div className="border-t border-white/[0.07] pt-4 flex gap-3 items-center">
-        <span className="mr-auto">歌词偏移 · {(s.offsetMs / 1000).toFixed(1)}s</span>
-        <button className="panel-action" onClick={() => api.adjustOffsetMs(-100).catch(report)}>-0.1s</button>
-        <button className="panel-action" onClick={() => api.resetOffsetMs().catch(report)}>归零</button>
-        <button className="panel-action" onClick={() => api.adjustOffsetMs(100).catch(report)}>+0.1s</button>
-      </div>
-      <button aria-pressed={s.bilingual} onClick={() => api.setBilingual(!s.bilingual).catch(report)}>
-        双语翻译 · {s.bilingual ? '开' : '关'}
-      </button>
-      <label>
-        歌词字体
-        <select value={s.lyricFont} onChange={(e) => api.setLyricFont(e.target.value).catch(report)}>
-          {!fonts.length && <option value="">fonts/ · 系统默认</option>}
-          {fonts.map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <div className="flex gap-4">
-        <button className="panel-action" onClick={() => api.openFontsDir().catch(report)}>打开目录</button>
-        <button className="panel-action" onClick={() => api.refreshFonts().then(stage.setFonts).catch(report)}>刷新</button>
-      </div>
-      <details className="border-t border-white/[0.07] pt-3 leading-6 tabular-nums">
-        <summary>高级诊断</summary>
-        {t && (
-          <>
-            <p>
-              输出 {t.outputRate} Hz · {t.outputFormat} · {t.outputPeriod} 帧
+            options={[{ id: '', label: '自动选择 VB-Cable' }, ...inputDevices.map(deviceOption)]}
+            onChange={(id) => api.setBgmDevice(id || null).then(setTelemetry).catch(report)}
+          />
+          {!!warnings.length && (
+            <p className="rounded-xl bg-amber-300/[0.07] px-3 py-2 text-[11px] text-amber-200/85 break-words">
+              {warnings.join(' · ')}
             </p>
-            <p>伴奏 {t.bgmFormat || '—'}</p>
-            <p>
-              麦克风队列 {t.micQueueMs.toFixed(1)} ms · 丢帧 {t.droppedFrames} · XRUN {t.xruns}
-            </p>
-            <p>
-              输入 {t.inputRmsDb.toFixed(1)} · 人声 {t.vocalRmsDb.toFixed(1)} · 输出{' '}
-              {t.outputRmsDb.toFixed(1)} dB
-            </p>
-          </>
-        )}
-      </details>
+          )}
+        </div>
+        <div className="border-t border-white/[0.07] pt-3.5 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h3 className={heading}>歌词与文件</h3>
+            <button className={action} onClick={() => api.refreshFonts().then(stage.setFonts).catch(report)}>
+              <RefreshCw size={12} />刷新
+            </button>
+          </div>
+          <GlassSelect
+            {...menu}
+            label="字体"
+            up
+            value={s.lyricFont}
+            options={fonts.length ? fonts : [{ id: '', label: 'fonts/ · 系统默认' }]}
+            onChange={(id) => api.setLyricFont(id).catch(report)}
+          />
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <button className={folder} onClick={() => api.openFontsDir().catch(report)}><FolderOpen size={13} />字体目录</button>
+            <button className={folder} onClick={() => api.openRecordingsDir().catch(report)}><FolderOpen size={13} />录音目录</button>
+          </div>
+        </div>
+      </div>
     </section>
   )
 }
