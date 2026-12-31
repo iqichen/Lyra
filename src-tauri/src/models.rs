@@ -7,7 +7,7 @@ fn default_denoise() -> f32 {
 }
 
 pub(crate) fn default_monitor_volume() -> f32 {
-    0.45
+    0.50
 }
 
 pub(crate) fn default_bgm_volume() -> f32 {
@@ -145,9 +145,9 @@ pub struct VolumeMix {
 
 pub fn default_speaker_mix() -> VolumeMix {
     VolumeMix {
-        master: 75,
-        monitor: 0.75,
-        bgm: 0.70,
+        master: 50,
+        monitor: 0.50,
+        bgm: 0.50,
     }
 }
 
@@ -182,7 +182,7 @@ pub struct AppSettings {
 }
 
 pub fn default_master_volume() -> u32 {
-    40
+    50
 }
 
 impl AppSettings {

@@ -162,8 +162,8 @@ mod tests {
         let path = dir.join("settings.json");
         let mut s = read_settings(&path);
         assert!(s.exclusive_mode && s.bilingual);
-        assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume), (0.45, 0.5));
-        assert_eq!(s.master_volume, 40);
+        assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume), (0.5, 0.5));
+        assert_eq!(s.master_volume, 50);
         assert_eq!(s.speaker_mix, crate::models::default_speaker_mix());
         let mut legacy = serde_json::to_value(&s).unwrap();
         legacy.as_object_mut().unwrap().remove("masterVolume");
@@ -180,8 +180,8 @@ mod tests {
         assert!(s.overlay_hidden);
         assert!(s.exclusive_mode && s.bilingual);
         assert_eq!(s.lyric_color, "amber");
-        assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume, s.vocal.gain_db), (0.45, 0.5, 11.));
-        assert_eq!(s.master_volume, 40);
+        assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume, s.vocal.gain_db), (0.5, 0.5, 11.));
+        assert_eq!(s.master_volume, 50);
         assert_eq!(s.speaker_mix, crate::models::default_speaker_mix());
         s.lyric_color = "sky".into();
         write_to(&dir, &s);
