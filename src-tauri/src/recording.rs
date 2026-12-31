@@ -18,7 +18,7 @@ use std::{
 type Frame = [i16; 2];
 type Reply = mpsc::Sender<Result<String, String>>;
 enum Command {
-    Start(PathBuf, u32, Reply),
+    Start(PathBuf, u32, Option<String>, Reply),
     Finish(Reply),
     Shutdown,
 }
@@ -71,12 +71,13 @@ impl Control {
         )
     }
 
-    pub fn set(&self, rate: Option<u32>) -> Result<String, String> {
+    pub fn set(&self, rate: Option<u32>, label: Option<String>) -> Result<String, String> {
         let (tx, rx) = mpsc::channel();
         let cmd = match rate {
             Some(rate) => Command::Start(
                 folder().map_err(|e| format!("无法创建录音文件夹，{e}"))?,
                 rate,
+                label,
                 tx,
             ),
             None => Command::Finish(tx),
@@ -136,6 +137,32 @@ fn header(rate: u32, size: u32) -> [u8; 44] {
     h
 }
 
+fn sanitize_label(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_matches([' ', '.']);
+    trimmed.chars().take(64).collect::<String>().trim_end_matches([' ', '.']).to_string()
+}
+
+pub fn track_label(title: &str, artist: &str) -> Option<String> {
+    let t = sanitize_label(title);
+    let a = sanitize_label(artist);
+    match (t.is_empty(), a.is_empty()) {
+        (false, false) => Some(format!("{t} - {a}")),
+        (false, true) => Some(t),
+        _ => None,
+    }
+}
+
 struct Wav {
     file: File,
     name: String,
@@ -144,17 +171,22 @@ struct Wav {
     checkpoint: u32,
 }
 impl Wav {
-    fn create(dir: &Path, rate: u32) -> io::Result<Self> {
+    fn create(dir: &Path, rate: u32, label: Option<&str>) -> io::Result<Self> {
         let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
         let stamp = format!(
-            "Lyra-{:04}{:02}{:02}-{:02}{:02}{:02}",
+            "{:04}{:02}{:02}-{:02}{:02}{:02}",
             t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
         );
+        let prefix = label
+            .map(sanitize_label)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("{s} - {stamp}"))
+            .unwrap_or_else(|| format!("Lyra-{stamp}"));
         for i in 0..1000 {
             let name = if i == 0 {
-                format!("{stamp}.wav")
+                format!("{prefix}.wav")
             } else {
-                format!("{stamp}-{i}.wav")
+                format!("{prefix}-{i}.wav")
             };
             let mut file = match File::create_new(dir.join(&name)) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -264,11 +296,11 @@ pub fn channel() -> io::Result<(Worker, Tap)> {
                     rx.recv().unwrap_or(Command::Shutdown)
                 };
                 match cmd {
-                    Command::Start(dir, rate, reply) => {
+                    Command::Start(dir, rate, label, reply) => {
                         let result = if wav.is_some() {
                             Err("正在录音".into())
                         } else {
-                            Wav::create(&dir, rate)
+                            Wav::create(&dir, rate, label.as_deref())
                                 .map(|w| {
                                     let name = w.name.clone();
                                     queue.clear();
@@ -310,24 +342,31 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let (worker, mut tap) = channel().unwrap();
         let control = worker.control.clone();
-        let start = || {
+        let start = |label: Option<&str>| {
             let (tx, rx) = mpsc::channel();
             control
                 .tx
-                .send(Command::Start(dir.clone(), 48000, tx))
+                .send(Command::Start(dir.clone(), 48000, label.map(String::from), tx))
                 .unwrap();
             rx.recv().unwrap().unwrap()
         };
+        assert_eq!(
+            track_label("晴天 / Live:版*", "周杰伦?").as_deref(),
+            Some("晴天 Live 版 - 周杰伦")
+        );
+        assert_eq!(track_label("", "周杰伦"), None);
         assert!(!tap.begin());
-        let first = start();
+        let first = start(track_label("晴天", "周杰伦").as_deref());
+        assert!(first.starts_with("晴天 - 周杰伦 - ") && first.ends_with(".wav"));
         assert!(tap.begin());
         for _ in 0..48001 {
             tap.push(0.5, -0.5);
         }
         tap.end();
-        assert_eq!(control.set(None).unwrap(), first);
+        assert_eq!(control.set(None, None).unwrap(), first);
         assert!(!tap.begin());
-        let second = start();
+        let second = start(None);
+        assert!(second.starts_with("Lyra-") && second.ends_with(".wav"));
         assert_ne!(first, second);
         assert!(tap.begin());
         tap.push(0.5, -0.5);

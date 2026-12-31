@@ -552,9 +552,25 @@ async fn set_recording(state: State<'_, Arc<AppState>>, enabled: bool) -> Result
     if enabled && !state.ktv_active.load(Ordering::Acquire) {
         return Err("请先进入 K 歌台".into());
     }
+    let label = if enabled {
+        let media = state.media.lock().unwrap();
+        if media.playback.connected {
+            recording::track_label(&media.playback.title, &media.playback.artist)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let audio = state.audio.clone();
-    tauri::async_runtime::spawn_blocking(move || audio.set_recording(enabled))
-        .await.map_err(|e| e.to_string())?
+    let media_tx = state.media_tx.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || audio.set_recording(enabled, label))
+        .await
+        .map_err(|e| e.to_string())?;
+    if result.is_ok() {
+        let _ = media_tx.send(MediaCommand::Wake);
+    }
+    result
 }
 
 #[tauri::command]

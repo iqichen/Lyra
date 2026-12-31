@@ -702,7 +702,7 @@ impl VocalAudioEngine {
         let _ = rx.recv_timeout(Duration::from_secs(2));
     }
 
-    pub fn set_recording(&self, enabled: bool) -> Result<String,String> {
+    pub fn set_recording(&self, enabled: bool, label: Option<String>) -> Result<String, String> {
         let st = self.status.lock().unwrap().clone();
         if enabled {
             if !st.running || !st.bgm_active || !self.meters.bridge_connected.load(Ordering::Acquire) {
@@ -713,7 +713,7 @@ impl VocalAudioEngine {
             }
         }
         let recorder = st.recorder.ok_or("录音设备未就绪")?;
-        recorder.set(enabled.then_some(st.output_rate))
+        recorder.set(enabled.then_some(st.output_rate), label)
     }
 
     pub fn set_bgm_pitch(&self, semitones: i8) {

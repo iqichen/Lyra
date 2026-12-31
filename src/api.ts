@@ -84,6 +84,8 @@ export const api = {
     listen<AudioTelemetry>('lyra://audio-telemetry', (e) => cb(e.payload)),
   onMode: (cb: (ktvActive: boolean) => void): Promise<UnlistenFn> =>
     listen<boolean>('lyra://mode', (e) => cb(windowMode(e.payload))),
+  onRecordingFinished: (cb: (name: string) => void): Promise<UnlistenFn> =>
+    listen<string>('lyra://recording-finished', (e) => cb(e.payload)),
 
   currentWindow: () => getCurrentWindow(),
 }

@@ -65,6 +65,21 @@ function RecordButton({ stage }: { stage: Stage }) {
   useEffect(() => {
     if (t?.recordingFailed) showToast('录音写入异常，请检查磁盘空间')
   }, [t?.recordingFailed, showToast])
+  useEffect(() => {
+    if (!isTauri()) return
+    let disposed = false
+    let unsub: (() => void) | null = null
+    api.onRecordingFinished((name) => {
+      if (!disposed) showToast('录制完成，已保存 ' + name)
+    }).then((fn) => {
+      if (disposed) fn()
+      else unsub = fn
+    }).catch(() => {})
+    return () => {
+      disposed = true
+      unsub?.()
+    }
+  }, [showToast])
   return (
     <button
       className={

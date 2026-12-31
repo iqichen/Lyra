@@ -1,6 +1,6 @@
 [package]
 name = "lyra"
-version = "1.3.2"
+version = "1.3.3"
 description = "Lyra — QQ Music Desktop Lyrics & Low-Latency Karaoke Console"
 authors = ["Lyra"]
 edition = "2021"

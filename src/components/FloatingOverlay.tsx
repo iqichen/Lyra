@@ -93,7 +93,17 @@ export function FloatingOverlay() {
   }
 
   useEffect(() => {
+    let disposed = false
+    let unsub: (() => void) | null = null
+    api.onRecordingFinished((name) => {
+      if (!disposed) flashBadge('录制完成 · ' + name)
+    }).then((fn) => {
+      if (disposed) fn()
+      else unsub = fn
+    }).catch(() => {})
     return () => {
+      disposed = true
+      unsub?.()
       if (badgeTimer.current) window.clearTimeout(badgeTimer.current)
     }
   }, [])

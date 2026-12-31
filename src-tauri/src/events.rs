@@ -99,18 +99,24 @@ pub(super) fn spawn_background_loops(
             let mut last_session_check = Instant::now() - Duration::from_secs(10);
             let mut last_emit_instant = Instant::now() - Duration::from_secs(10);
             let mut last_emitted: Option<PlaybackState> = None;
+            let mut rec_track: Option<(u64, i64, i64)> = None;
 
             loop {
                 let mut had_command = false;
+                let mut manual_skip = false;
                 let mut pending_seek: Option<PendingSeek> = None;
 
                 let handle_cmd = |cmd: MediaCommand,
                                   tracker: &mut SmtcTracker,
                                   pending_seek: &mut Option<PendingSeek>,
-                                  had_command: &mut bool| {
+                                  had_command: &mut bool,
+                                  manual_skip: &mut bool| {
                     match cmd {
                         MediaCommand::Wake => {}
                         MediaCommand::Control(action, reply) => {
+                            if action == "next" || action == "prev" {
+                                *manual_skip = true;
+                            }
                             let ok = tracker.media_control(&action);
                             let _ = reply.send(ok);
                             *had_command = true;
@@ -149,14 +155,26 @@ pub(super) fn spawn_background_loops(
 
                 match media_rx.recv_timeout(poll_interval) {
                     Ok(cmd) => {
-                        handle_cmd(cmd, &mut tracker, &mut pending_seek, &mut had_command);
+                        handle_cmd(
+                            cmd,
+                            &mut tracker,
+                            &mut pending_seek,
+                            &mut had_command,
+                            &mut manual_skip,
+                        );
                         // Brief 15ms coalescing window for WinRT event bursts (Media + Playback + Timeline)
                         let until = Instant::now() + Duration::from_millis(15);
                         while let Some(wait) = until.checked_duration_since(Instant::now()) {
                             let Ok(more) = media_rx.recv_timeout(wait) else {
                                 break;
                             };
-                            handle_cmd(more, &mut tracker, &mut pending_seek, &mut had_command);
+                            handle_cmd(
+                                more,
+                                &mut tracker,
+                                &mut pending_seek,
+                                &mut had_command,
+                                &mut manual_skip,
+                            );
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -181,6 +199,62 @@ pub(super) fn spawn_background_loops(
                 let mut pb = step.playback;
                 let mut relabeled = None;
                 let mut enqueue_lyrics: Option<LyricJob> = None;
+
+                // While recording, auto-pause QQ Music and finalize the WAV when the song ends naturally
+                // instead of rolling straight into the next track.
+                let mut rec_near_end = false;
+                let rec_tel = state_smtc.audio.telemetry();
+                if !rec_tel.recording {
+                    rec_track = None;
+                } else {
+                    if manual_skip {
+                        rec_track = None;
+                    }
+                    let mut should_finish = false;
+                    if let Some((rec_gen, last_pos, last_dur)) = rec_track {
+                        if step.track_changed && rec_gen != pb.track_generation {
+                            if rec_tel.recording_sec >= 1
+                                && last_dur > 5_000
+                                && last_pos + 5_000 >= last_dur
+                            {
+                                should_finish = true;
+                            } else {
+                                rec_track = (pb.connected && pb.duration_ms > 5_000).then_some((
+                                    pb.track_generation,
+                                    pb.position_ms,
+                                    pb.duration_ms,
+                                ));
+                            }
+                        } else if rec_gen == pb.track_generation && pb.connected && pb.duration_ms > 5_000 {
+                            let remaining = pb.duration_ms - pb.position_ms;
+                            rec_track = Some((
+                                rec_gen,
+                                pb.position_ms.max(last_pos),
+                                pb.duration_ms,
+                            ));
+                            if pb.is_playing && rec_tel.recording_sec >= 1 && remaining <= 350 {
+                                should_finish = true;
+                            } else if pb.is_playing && remaining <= 4_000 {
+                                rec_near_end = true;
+                            }
+                        }
+                    } else if pb.connected && pb.duration_ms > 5_000 {
+                        rec_track = Some((pb.track_generation, pb.position_ms, pb.duration_ms));
+                        if pb.is_playing && pb.duration_ms - pb.position_ms <= 4_000 {
+                            rec_near_end = true;
+                        }
+                    }
+
+                    if should_finish {
+                        rec_track = None;
+                        rec_near_end = false;
+                        let _ = tracker.media_control("pause");
+                        if let Ok(name) = state_smtc.audio.set_recording(false, None) {
+                            let _ = app_smtc.emit("lyra://recording-finished", &name);
+                        }
+                        had_command = true;
+                    }
+                }
 
                 // Determine whether playback state materially changed or needs 1Hz drift calibration
                 let should_emit_playback = match &last_emitted {
@@ -281,6 +355,8 @@ pub(super) fn spawn_background_loops(
                 // Event-driven low-power fallback cadence (WinRT events wake immediately in ~15ms!)
                 poll_interval = if !pb.connected {
                     Duration::from_millis(4_000)
+                } else if rec_near_end {
+                    Duration::from_millis(80)
                 } else if step.has_pending_cover_check || had_command {
                     Duration::from_millis(350)
                 } else if pb.is_playing {

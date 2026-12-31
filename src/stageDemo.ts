@@ -234,6 +234,7 @@ export function createStageDemo(native: Api) {
     onMode: noop,
     onFonts: noop,
     onLyrics: noop,
+    onRecordingFinished: noop,
     onSettings: async (fn) => {
       onSettings.add(fn)
       return () => {

@@ -1206,6 +1206,11 @@ mod win_impl {
                     .ok()
                     .and_then(|op| op.get().ok())
                     .unwrap_or(false),
+                "pause" => session
+                    .TryPauseAsync()
+                    .ok()
+                    .and_then(|op| op.get().ok())
+                    .unwrap_or(false),
                 "next" => session
                     .TrySkipNextAsync()
                     .ok()
