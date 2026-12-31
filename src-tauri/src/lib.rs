@@ -639,10 +639,11 @@ async fn set_speaker_route(
             s.vocal.monitor_enabled = false;
             s.clone()
         };
-        shared.audio.set_monitor(false, 0)?;
-        shared.audio.update_params(&mix.vocal);
-        emit_settings(&app, &mix);
         let external = output.is_some();
+        shared.audio.set_monitor(false, 0)?;
+        shared.audio.set_speaker_percent(mix.active_master(external));
+        shared.audio.update_params(&mix.active_vocal(external));
+        emit_settings(&app, &mix);
         // A temporary route never replaces the saved headphone or Windows defaults.
         let result = shared.audio.start_route(
             mix.input_device.as_deref(),
@@ -664,11 +665,21 @@ async fn set_speaker_route(
 }
 
 #[tauri::command]
-fn set_speaker_volume(state: State<'_, Arc<AppState>>, percent: u32) {
-    let mut s = state.settings.lock().unwrap();
-    s.master_volume = percent.min(100);
-    state.audio.set_speaker_percent(s.master_volume);
-    save_settings(&s);
+fn set_speaker_volume(app: AppHandle, state: State<'_, Arc<AppState>>, percent: u32) {
+    let level = percent.min(100);
+    let speaker = state.audio.telemetry().speaker_mode;
+    let updated = {
+        let mut s = state.settings.lock().unwrap();
+        if speaker {
+            s.speaker_mix.master = level;
+        } else {
+            s.master_volume = level;
+        }
+        save_settings(&s);
+        s.clone()
+    };
+    state.audio.set_speaker_percent(level);
+    emit_settings(&app, &updated);
 }
 
 #[tauri::command]
@@ -716,6 +727,7 @@ async fn restart_audio_devices(
 
     let audio = state.audio.clone();
     audio.set_monitor(false, 0)?;
+    audio.set_speaker_percent(updated.master_volume);
     audio.update_params(&updated.vocal);
     let ktv_on = state.ktv_active.load(Ordering::Relaxed);
 
@@ -745,17 +757,26 @@ fn set_vocal_params(
     params: VocalParams,
     preset: Option<String>,
 ) -> AppSettings {
+    let speaker = state.audio.telemetry().speaker_mode;
     let updated = {
         let mut s = state.settings.lock().unwrap();
+        let prev_hp_monitor = s.vocal.monitor_volume;
+        let prev_hp_bgm = s.vocal.bgm_volume;
         s.vocal = params;
         s.vocal.monitor_enabled = false;
+        if speaker {
+            s.speaker_mix.monitor = s.vocal.monitor_volume.clamp(0.0, 1.0);
+            s.speaker_mix.bgm = s.vocal.bgm_volume.clamp(0.0, 1.2);
+            s.vocal.monitor_volume = prev_hp_monitor;
+            s.vocal.bgm_volume = prev_hp_bgm;
+        }
         if let Some(p) = preset {
             s.vocal_preset = p;
         }
         save_settings(&s);
         s.clone()
     };
-    state.audio.update_params(&updated.vocal);
+    state.audio.update_params(&updated.active_vocal(speaker));
     emit_settings(&app, &updated);
     updated
 }
@@ -799,13 +820,14 @@ async fn play_test_tone(state: State<'_, Arc<AppState>>) -> Result<(), String> {
 fn apply_voice_check(
     app: AppHandle, state: State<'_, Arc<AppState>>, tuning: Option<calibration::VoiceTuning>,
 ) -> AppSettings {
+    let speaker = state.audio.telemetry().speaker_mode;
     let updated = {
         let mut s = state.settings.lock().unwrap();
         calibration::apply(&mut s, tuning);
         save_settings(&s);
         s.clone()
     };
-    state.audio.update_params(&updated.vocal);
+    state.audio.update_params(&updated.active_vocal(speaker));
     emit_settings(&app, &updated);
     updated
 }
@@ -816,6 +838,7 @@ fn apply_vocal_preset(
     state: State<'_, Arc<AppState>>,
     preset: String,
 ) -> AppSettings {
+    let speaker = state.audio.telemetry().speaker_mode;
     let updated = {
         let mut s = state.settings.lock().unwrap();
         if !models::PRESETS.iter().any(|p| p.id == preset) {
@@ -829,7 +852,7 @@ fn apply_vocal_preset(
         save_settings(&s);
         s.clone()
     };
-    state.audio.update_params(&updated.vocal);
+    state.audio.update_params(&updated.active_vocal(speaker));
     emit_settings(&app, &updated);
     updated
 }

@@ -870,7 +870,8 @@ mod tests {
     fn speaker_fades_in_at_unity_and_mutes_immediately() {
         let meters = AtomicMeters::new();
         let target = master_target(meters.speaker_percent.load(Ordering::Relaxed));
-        assert_eq!(target, 1.0);
+        assert_eq!(target, 0.8);
+        assert_eq!(master_target(50), 1.0);
         assert_eq!(master_target(0), 0.0);
         assert_eq!(master_target(100), 2.0);
         assert!(soft_mix_clip(1.5 * master_target(100)) <= 1.0);
@@ -881,7 +882,7 @@ mod tests {
             assert!(next >= gain && next <= target);
             gain = next;
         }
-        assert!(gain > 0.999);
+        assert!(gain > target - 0.001);
         assert_eq!(next_master_gain(gain, 0.0, smoothing), 0.0);
         assert_eq!(next_master_gain(1.0, 0.0, smoothing), 0.0);
     }

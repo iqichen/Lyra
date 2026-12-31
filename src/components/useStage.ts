@@ -232,7 +232,12 @@ export function useStage() {
   }
 
   const changeSpeakerVolume = (percent: number) => {
-    setSettings((prev) => prev && { ...prev, masterVolume: percent })
+    setSettings((prev) =>
+      prev &&
+      (speakerMode
+        ? { ...prev, speakerMix: { ...prev.speakerMix, master: percent } }
+        : { ...prev, masterVolume: percent }),
+    )
     setTelemetry((prev) => prev && { ...prev, speakerPercent: percent })
     api.setSpeakerVolume(percent).catch((err) => showToast(String(err)))
   }
@@ -267,9 +272,33 @@ export function useStage() {
 
   const updateVocal = (patch: Partial<VocalParams>, customPreset?: string) => {
     if (!settings) return
-    const next: VocalParams = { ...settings.vocal, ...patch }
+    const activeBase: VocalParams = speakerMode
+      ? {
+          ...settings.vocal,
+          monitorVolume: settings.speakerMix.monitor,
+          bgmVolume: settings.speakerMix.bgm,
+        }
+      : settings.vocal
+    const next: VocalParams = { ...activeBase, ...patch }
     const nextPreset = customPreset ?? settings.vocalPreset
-    setSettings({ ...settings, vocal: next, vocalPreset: nextPreset })
+    if (speakerMode) {
+      setSettings({
+        ...settings,
+        vocalPreset: nextPreset,
+        vocal: {
+          ...next,
+          monitorVolume: settings.vocal.monitorVolume,
+          bgmVolume: settings.vocal.bgmVolume,
+        },
+        speakerMix: {
+          ...settings.speakerMix,
+          monitor: next.monitorVolume,
+          bgm: next.bgmVolume,
+        },
+      })
+    } else {
+      setSettings({ ...settings, vocal: next, vocalPreset: nextPreset })
+    }
     api.setVocalParams(next, nextPreset).catch((e) => showToast(String(e)))
   }
 

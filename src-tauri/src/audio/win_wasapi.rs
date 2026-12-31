@@ -126,7 +126,6 @@ impl SampleKind {
 #[derive(Clone, Copy)]
 enum Role {
     Microphone,
-    Backing,
     Output,
 }
 
@@ -139,7 +138,6 @@ impl Role {
         let float = (32, 32, true);
         match self {
             Self::Microphone => [s16, aligned, packed, s32, float],
-            Self::Backing => [packed, aligned, s16, s32, float],
             Self::Output => [aligned, packed, s16, s32, float],
         }
     }
@@ -200,7 +198,6 @@ fn pack24(dst: &mut [u8], x: f32) {
 fn packed_and_aligned_pcm24_preserve_both_channels_and_low_bits() {
     assert_eq!(Role::Microphone.formats()[0], (16, 16, false));
     assert_eq!(Role::Output.formats()[0], (32, 24, false));
-    assert_eq!(Role::Backing.formats()[0], (24, 24, false));
     assert_eq!(SampleKind::Packed24.bytes(), 3);
     assert_eq!(SampleKind::I32 { valid_bits: 24 }.bytes(), 4);
     for x in [-8_388_608, -7_777_777, -1, 0, 1, 42, 7_777_777, 8_388_607] {
@@ -375,10 +372,10 @@ fn inspect_audio_routes() {
                 CoTaskMemFree(Some(fmt.cast()));
                 let mut period = 0;
                 client.GetDevicePeriod(None, Some(&mut period)).unwrap();
-                let role = if flow == eRender {
+                let role = if flow == eRender
+                    || routes::classify(&name, true, None) == crate::models::DeviceKind::Cable
+                {
                     Role::Output
-                } else if routes::classify(&name, true, None) == crate::models::DeviceKind::Cable {
-                    Role::Backing
                 } else {
                     Role::Microphone
                 };
@@ -405,7 +402,7 @@ fn inspect_audio_routes() {
 
 fn mic_targets(need: usize, packet: usize, rate: u32, speaker: bool) -> (usize, usize, usize) {
     let reserve = if speaker {
-        (rate as usize / 200).max(packet / 2)
+        (rate as usize / 400).max(packet / 2)
     } else {
         (rate as usize / 750).min(packet / 2)
     };
@@ -451,7 +448,7 @@ fn mic_prime_frames(need: usize, packet: usize, reserve: usize, rate: u32, age_u
 #[test]
 fn speaker_buffer_and_discontinuity_fades() {
     assert_eq!(mic_targets(144, 160, 48000, false), (64, 288, 464));
-    assert_eq!(mic_targets(144, 160, 48000, true), (240, 464, 944));
+    assert_eq!(mic_targets(144, 160, 48000, true), (120, 344, 704));
     let mut fade = MicFade::default();
     let mut last = fade.next(1.);
     let mut worst = 0.0_f32;
@@ -998,13 +995,10 @@ pub(super) fn start_duplex(
                         let dev = enumerator
                             .GetDevice(windows::core::PCWSTR(wide.as_ptr()))
                             .map_err(|e| format!("打开伴奏通道失败: {e}"))?;
-                        // In external mode Windows Listen would still play into the
-                        // default headphones. Own the cable capture for this session.
-                        let (client, info, period, _buf, _raw, event) = if speaker_mode {
-                            open_exclusive_client(&dev, Role::Backing)?
-                        } else {
-                            open_low_latency_client(&dev, true)?
-                        };
+                        // Share the cable capture in both headphone and speaker modes so
+                        // Windows Listen keeps rhythm audible in headphones if desired.
+                        let (client, info, period, _buf, _raw, event) =
+                            open_low_latency_client(&dev, true)?;
                         let capture: IAudioCaptureClient = client
                             .GetService()
                             .map_err(|e| format!("获取伴奏采集服务失败: {e}"))?;
@@ -1069,16 +1063,14 @@ pub(super) fn start_duplex(
                         }
                         timeouts = 0;
                         loop {
-                            if !speaker_mode {
-                                match capture.GetNextPacketSize() {
-                                    Ok(0) => break,
-                                    Ok(_) => {}
-                                    Err(e) => {
-                                        if is_fatal_wasapi_err(&e) {
-                                            need_reopen = true;
-                                        }
-                                        break;
+                            match capture.GetNextPacketSize() {
+                                Ok(0) => break,
+                                Ok(_) => {}
+                                Err(e) => {
+                                    if is_fatal_wasapi_err(&e) {
+                                        need_reopen = true;
                                     }
+                                    break;
                                 }
                             }
                             let mut data_ptr: *mut u8 = std::ptr::null_mut();
@@ -1165,9 +1157,6 @@ pub(super) fn start_duplex(
                                 }
                             }
                             let _ = capture.ReleaseBuffer(frames);
-                            if speaker_mode {
-                                break;
-                            }
                         }
                     }
 
@@ -1207,7 +1196,7 @@ pub(super) fn start_duplex(
     if speaker_mode && !bgm_active {
         stop_flag.store(true, Ordering::SeqCst);
         let _ = capture_thread.join();
-        return Err("无法独占 VB-Cable 伴奏通道，外放已停止。请检查设备占用和独占权限".into());
+        return Err("无法打开 VB-Cable 伴奏通道，外放已停止。请检查伴奏桥设备连接".into());
     }
 
     // 3. Master Render Thread (3.33ms Exclusive in Pro Mode, or 10ms Shared RAW in Normal Mode)
@@ -1440,7 +1429,7 @@ pub(super) fn start_duplex(
                                     .dropped_frames
                                     .fetch_add((avail_mic - prime_at) as u32, Ordering::Relaxed);
                             }
-                            if speaker_mode && mic_primed {
+                            if mic_primed {
                                 fade.start(info.sample_rate);
                                 mic_src = Resampler::default();
                                 mic_clock.reset();
@@ -1511,9 +1500,7 @@ pub(super) fn start_duplex(
                         Ordering::Relaxed,
                     );
                     if !mic_primed && !starting && have_mic >= prime_at {
-                        if speaker_mode {
-                            fade.start(info.sample_rate);
-                        }
+                        fade.start(info.sample_rate);
                         mic_primed = true;
                         mic_clock.reset();
                         mic_src = Resampler::default();
@@ -1522,9 +1509,7 @@ pub(super) fn start_duplex(
                         let step = mic_clock.ratio(frames, have_mic, mic_target);
                         if have_mic < mic_src.needed(frames, step) {
                             mic_primed = false;
-                            if speaker_mode {
-                                fade.start(info.sample_rate);
-                            }
+                            fade.start(info.sample_rate);
                             ren_meters.xruns.fetch_add(1, Ordering::Relaxed);
                         } else {
                             for _ in 0..frames {
@@ -1543,7 +1528,7 @@ pub(super) fn start_duplex(
                     mono_block.resize(frames, MicFrame::default());
                 }
 
-                if speaker_mode && vocal_active {
+                if vocal_active {
                     for frame in &mut mono_block {
                         frame.sample = fade.next(frame.sample);
                     }
@@ -1620,7 +1605,7 @@ pub(super) fn start_duplex(
                     .store(delay_us, Ordering::Relaxed);
 
                 // 4. Unified DSP + Click-Free Ramp + Stereo Mix + Master Metering (no 3x code duplication!)
-                dsp.prepare_block_for_mode(&p, speaker_mode);
+                dsp.prepare_block(&p);
                 mix_l_block.clear();
                 mix_r_block.clear();
 

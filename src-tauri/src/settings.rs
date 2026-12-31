@@ -39,17 +39,21 @@ fn read_settings(path: &std::path::Path) -> AppSettings {
                 _ => {}
             }
             parsed.master_volume = parsed.master_volume.min(100);
+            parsed.speaker_mix.master = parsed.speaker_mix.master.min(100);
             parsed.font_size = parsed.font_size.clamp(22, 44);
             parsed.lyric_color = crate::models::normalize_lyric_color(&parsed.lyric_color);
             // Zero is an intentional mute. Preserve it across restarts.
-            for (value, maximum) in [
-                (&mut parsed.vocal.monitor_volume, 1.0),
-                (&mut parsed.vocal.bgm_volume, 1.2),
+            let default_speaker = crate::models::default_speaker_mix();
+            for (value, maximum, fallback) in [
+                (&mut parsed.vocal.monitor_volume, 1.0, crate::models::default_monitor_volume()),
+                (&mut parsed.vocal.bgm_volume, 1.2, crate::models::default_bgm_volume()),
+                (&mut parsed.speaker_mix.monitor, 1.0, default_speaker.monitor),
+                (&mut parsed.speaker_mix.bgm, 1.2, default_speaker.bgm),
             ] {
                 *value = if value.is_finite() && *value >= 0.0 {
                     value.min(maximum)
                 } else {
-                    crate::models::default_mix_volume()
+                    fallback
                 };
             }
             return parsed;
@@ -158,10 +162,12 @@ mod tests {
         let path = dir.join("settings.json");
         let mut s = read_settings(&path);
         assert!(s.exclusive_mode && s.bilingual);
-        assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume), (0.5, 0.5));
-        assert_eq!(s.master_volume, 50);
+        assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume), (0.45, 0.5));
+        assert_eq!(s.master_volume, 40);
+        assert_eq!(s.speaker_mix, crate::models::default_speaker_mix());
         let mut legacy = serde_json::to_value(&s).unwrap();
         legacy.as_object_mut().unwrap().remove("masterVolume");
+        legacy.as_object_mut().unwrap().remove("speakerMix");
         legacy["overlayHidden"] = false.into();
         legacy["exclusiveMode"] = false.into();
         legacy["bilingual"] = false.into();
@@ -174,8 +180,9 @@ mod tests {
         assert!(s.overlay_hidden);
         assert!(s.exclusive_mode && s.bilingual);
         assert_eq!(s.lyric_color, "amber");
-        assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume, s.vocal.gain_db), (0.5, 0.5, 11.));
-        assert_eq!(s.master_volume, 50);
+        assert_eq!((s.vocal.monitor_volume, s.vocal.bgm_volume, s.vocal.gain_db), (0.45, 0.5, 11.));
+        assert_eq!(s.master_volume, 40);
+        assert_eq!(s.speaker_mix, crate::models::default_speaker_mix());
         s.lyric_color = "sky".into();
         write_to(&dir, &s);
         assert_eq!(read_settings(&path).lyric_color, "sky");

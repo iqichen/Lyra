@@ -4,6 +4,8 @@ import type { Stage } from './useStage'
 export function VolumePopover({ stage }: { stage: Stage }) {
   const { settings, speakerMode, speakerPercent, changeSpeakerVolume, updateVocal } = stage
   if (!settings) return null
+  const monitorVolume = speakerMode ? settings.speakerMix.monitor : settings.vocal.monitorVolume
+  const bgmVolume = speakerMode ? settings.speakerMix.bgm : (settings.vocal.bgmVolume ?? 0.5)
   return (
     <section
       role="dialog"
@@ -20,18 +22,18 @@ export function VolumePopover({ stage }: { stage: Stage }) {
       />
       <ControlSlider
         label="人声音量"
-        value={Math.round(settings.vocal.monitorVolume * 100)}
+        value={Math.round(monitorVolume * 100)}
         min={0}
         max={100}
-        display={`${Math.round(settings.vocal.monitorVolume * 100)}%`}
+        display={`${Math.round(monitorVolume * 100)}%`}
         onChange={(v) => updateVocal({ monitorVolume: v / 100 })}
       />
       <ControlSlider
         label="伴奏音量"
-        value={Math.round((settings.vocal.bgmVolume ?? 0.5) * 100)}
+        value={Math.round(bgmVolume * 100)}
         min={0}
         max={120}
-        display={`${Math.round((settings.vocal.bgmVolume ?? 0.5) * 100)}%`}
+        display={`${Math.round(bgmVolume * 100)}%`}
         onChange={(v) => updateVocal({ bgmVolume: v / 100 })}
       />
       {speakerMode && stage.telemetry?.feedbackLimited && (

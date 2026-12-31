@@ -46,8 +46,15 @@ export interface VocalParams {
   monitorEnabled: boolean
 }
 
+export interface VolumeMix {
+  master: number
+  monitor: number
+  bgm: number
+}
+
 export interface AppSettings {
   masterVolume: number
+  speakerMix: VolumeMix
   profile: { tuning: VoiceTuning, original: VocalParams, preset: string } | null
   overlayX: number | null
   overlayY: number | null

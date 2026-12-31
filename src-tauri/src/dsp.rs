@@ -330,6 +330,7 @@ impl DeEsser {
     }
 }
 
+#[cfg(test)]
 #[inline]
 fn limit(x: f32) -> f32 {
     if x.abs() <= 0.80 {
@@ -403,7 +404,6 @@ impl PeakLimiter {
 /// Causal vocal processing. The reverb delay is only on the wet branch.
 pub struct VocalDsp {
     sample_rate: f32,
-    speaker_mode: bool,
     limiter: PeakLimiter,
     hpf: Biquad,
     mud_cut: Biquad,
@@ -452,7 +452,6 @@ impl VocalDsp {
 
         Self {
             sample_rate: sr,
-            speaker_mode: false,
             limiter: PeakLimiter::new(sr),
             hpf: Biquad::identity(),
             mud_cut,
@@ -505,23 +504,9 @@ impl VocalDsp {
         }
     }
 
-    #[cfg(test)]
-    pub fn prepare_block(&mut self, p: &VocalParams) {
-        self.prepare_block_for_mode(p, false);
-    }
-
     /// Update filter coefficients and control targets once per audio buffer.
     #[inline]
-    pub fn prepare_block_for_mode(&mut self, p: &VocalParams, speaker_mode: bool) {
-        if self.speaker_mode != speaker_mode {
-            self.speaker_mode = speaker_mode;
-            self.warmth = Biquad::identity();
-            if !speaker_mode {
-                self.warmth.set_peaking(self.sample_rate, 185.0, 0.9, 1.4);
-            }
-            self.hpf.last_param = f32::NAN;
-            self.limiter = PeakLimiter::new(self.sample_rate);
-        }
+    pub fn prepare_block(&mut self, p: &VocalParams) {
         self.threshold = p.compression.clamp(0.16, 0.23);
         self.gain_target = 10.0_f32.powf(p.gain_db.clamp(-18.0, 30.0) / 20.0);
         self.vol_target = p.monitor_volume.clamp(0.0, 1.0) * 1.25;
@@ -540,16 +525,10 @@ impl VocalDsp {
         self.mud_cut
             .set_peaking(self.sample_rate, 320.0, 1.15, p.body_db.clamp(-6.0, 4.0));
         self.wet_target = p.wet.clamp(0.0, 1.0);
-        if speaker_mode {
-            self.wet_target *= 0.45;
-        }
         self.feedback_target = 0.68 + 0.27 * p.room.clamp(0.0, 1.0);
         self.damping_target = 0.15 + 0.50 * p.damping.clamp(0.0, 1.0);
-        self.hpf.set_highpass(
-            self.sample_rate,
-            p.highpass_hz
-                .clamp(if speaker_mode { 150.0 } else { 0.0 }, 400.0),
-        );
+        self.hpf
+            .set_highpass(self.sample_rate, p.highpass_hz.clamp(0.0, 400.0));
         if !self.initialized {
             self.initialized = true;
             self.dry_fraction = if p.bypass { 1.0 } else { 0.0 };
@@ -574,10 +553,6 @@ impl VocalDsp {
         if self.bypass {
             self.dry_fraction = (self.dry_fraction + step).min(1.0);
             if self.dry_fraction >= 1.0 {
-                if self.speaker_mode {
-                    let (l, r) = self.limiter.process(dry, dry);
-                    return (l, r, dry.abs() > 0.96);
-                }
                 return (dry, dry, dry.abs() > 0.96);
             }
         } else {
@@ -643,11 +618,7 @@ impl VocalDsp {
 
         let clipped = raw_l.abs() > 0.96 || raw_r.abs() > 0.96;
         let blend = |wet: f32| wet + self.dry_fraction * (dry - wet);
-        let (out_l, out_r) = if self.speaker_mode {
-            self.limiter.process(blend(raw_l), blend(raw_r))
-        } else {
-            (blend(limit(raw_l)), blend(limit(raw_r)))
-        };
+        let (out_l, out_r) = self.limiter.process(blend(raw_l), blend(raw_r));
 
         if !out_l.is_finite() || !out_r.is_finite() {
             self.reset();
@@ -670,35 +641,6 @@ pub fn linear_to_db(val: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn speaker_eq_and_wet_mix() {
-        let mut dsp = VocalDsp::new(48000);
-        let p = VocalParams {
-            highpass_hz: 60.,
-            wet: 0.6,
-            ..Default::default()
-        };
-        dsp.prepare_block_for_mode(&p, true);
-        assert_eq!(dsp.hpf.last_param, 150.);
-        assert_eq!(dsp.wet_cur, 0.45 * p.wet);
-        let mut power = 0.;
-        for i in 0..24000 {
-            let x = (i as f32 * 80. * 2. * PI / 48000.).sin();
-            assert_eq!(dsp.warmth.process(x), x);
-            let y = dsp.hpf.process(x);
-            if i >= 12000 {
-                power += y * y;
-            }
-        }
-        let db = 10. * (power / 6000.).log10();
-        eprintln!("80 Hz HPF {db:.2} dB, wet {}", dsp.wet_cur);
-        assert!(db < -10.);
-        dsp.prepare_block(&p);
-        assert_eq!(dsp.hpf.last_param, 60.);
-        assert_eq!(dsp.warmth.last_param, 1.4);
-        assert_eq!(dsp.wet_target, p.wet);
-    }
 
     #[test]
     fn speaker_limiter_tracks_peaks_without_flattening_cycles() {

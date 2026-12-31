@@ -93,7 +93,8 @@ export function createStageDemo(native: Api) {
     { id: 'speaker', kind: 'speaker', name: '音箱 (Realtek Audio)', isDefault: false, isInput: false },
   ]
   let settings: AppSettings = {
-    masterVolume: 50,
+    masterVolume: 40,
+    speakerMix: { master: 75, monitor: 0.75, bgm: 0.70 },
     inputDevice: devices[0].name,
     outputDevice: devices[2].name,
     bgmDevice: devices[1].name,

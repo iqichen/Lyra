@@ -6,7 +6,11 @@ fn default_denoise() -> f32 {
     0.0
 }
 
-pub(crate) fn default_mix_volume() -> f32 {
+pub(crate) fn default_monitor_volume() -> f32 {
+    0.45
+}
+
+pub(crate) fn default_bgm_volume() -> f32 {
     0.50
 }
 
@@ -16,9 +20,9 @@ pub struct VocalParams {
     #[serde(default = "default_compression")]
     pub compression: f32,
     pub gain_db: f32,
-    #[serde(default = "default_mix_volume")]
+    #[serde(default = "default_monitor_volume")]
     pub monitor_volume: f32,
-    #[serde(default = "default_mix_volume")]
+    #[serde(default = "default_bgm_volume")]
     pub bgm_volume: f32,
     pub highpass_hz: f32,
     #[serde(default = "default_denoise")]
@@ -91,8 +95,8 @@ impl VocalParams {
         Self {
             compression: default_compression(),
             gain_db: base.map_or(14.0, |p| p.gain_db),
-            monitor_volume: base.map_or_else(default_mix_volume, |p| p.monitor_volume),
-            bgm_volume: base.map_or_else(default_mix_volume, |p| p.bgm_volume),
+            monitor_volume: base.map_or_else(default_monitor_volume, |p| p.monitor_volume),
+            bgm_volume: base.map_or_else(default_bgm_volume, |p| p.bgm_volume),
             monitor_enabled: base.is_some_and(|p| p.monitor_enabled),
             // Continuous AI denoising is an independent latency choice.
             denoise: base.map_or(0.0, |p| p.denoise),
@@ -131,11 +135,29 @@ fn default_lyric_color() -> String {
     "amber".to_string()
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeMix {
+    pub master: u32,
+    pub monitor: f32,
+    pub bgm: f32,
+}
+
+pub fn default_speaker_mix() -> VolumeMix {
+    VolumeMix {
+        master: 75,
+        monitor: 0.75,
+        bgm: 0.70,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     #[serde(default = "default_master_volume")]
     pub master_volume: u32,
+    #[serde(default = "default_speaker_mix")]
+    pub speaker_mix: VolumeMix,
     pub overlay_x: Option<i32>,
     pub overlay_y: Option<i32>,
     pub font_size: u32,
@@ -160,13 +182,33 @@ pub struct AppSettings {
 }
 
 pub fn default_master_volume() -> u32 {
-    50
+    40
+}
+
+impl AppSettings {
+    pub fn active_master(&self, speaker_mode: bool) -> u32 {
+        if speaker_mode {
+            self.speaker_mix.master
+        } else {
+            self.master_volume
+        }
+    }
+
+    pub fn active_vocal(&self, speaker_mode: bool) -> VocalParams {
+        let mut vocal = self.vocal.clone();
+        if speaker_mode {
+            vocal.monitor_volume = self.speaker_mix.monitor;
+            vocal.bgm_volume = self.speaker_mix.bgm;
+        }
+        vocal
+    }
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             master_volume: default_master_volume(),
+            speaker_mix: default_speaker_mix(),
             overlay_x: None,
             overlay_y: None,
             font_size: 32,

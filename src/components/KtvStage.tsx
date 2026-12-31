@@ -117,7 +117,7 @@ export function KtvStage() {
   const activeLatency = monitorOn && t?.online && !t.recovering && latencyMs != null ? latencyMs : null
   const delay = (activeLatency ?? 0).toFixed(1) + ' ms'
   const latencyTier =
-    activeLatency == null ? 'idle' : activeLatency < 10 ? 'good' : activeLatency <= 50 ? 'warn' : 'high'
+    activeLatency == null ? 'idle' : activeLatency < 15 ? 'good' : activeLatency <= 50 ? 'warn' : 'high'
   const latencyDot =
     latencyTier === 'good'
       ? 'bg-emerald-400 animate-pulse'
