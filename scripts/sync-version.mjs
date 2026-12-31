@@ -55,7 +55,19 @@ syncFile('src-tauri/tauri.conf.json', (src) => {
 })
 
 syncFile('README.md', (src) =>
+  src
+    .replace(/^# Lyra v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?/m, `# Lyra v${version}`)
+    .replace(/<h1>Lyra <code>v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?<\/code><\/h1>/, `<h1>Lyra <code>v${version}</code></h1>`),
+)
+
+syncFile('docs/GUIDE.md', (src) =>
   src.replace(/^# Lyra v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?/m, `# Lyra v${version}`),
+)
+
+syncFile('docs/index.html', (src) =>
+  src
+    .replace(/<span class="ver">v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?<\/span>/g, `<span class="ver">v${version}</span>`)
+    .replace(/releases\/download\/v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\/Lyra\.exe/g, `releases/download/v${version}/Lyra.exe`),
 )
 
 if (updated.length > 0) {
