@@ -175,7 +175,7 @@ impl Pitch {
             *l = dry.0 * (1. - mix) + wet.0 * mix;
             *r = dry.1 * (1. - mix) + wet.1 * mix;
             self.cursor = (i + 1) & MASK;
-            if self.cursor % HOP == 0 {
+            if self.cursor.is_multiple_of(HOP) {
                 // Keep the old tuning while fading to dry. Slew large jumps
                 // across overlapping frames without resetting the oscillators.
                 if semitones != 0 {

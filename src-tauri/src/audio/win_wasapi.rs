@@ -403,11 +403,69 @@ fn inspect_audio_routes() {
     }
 }
 
+fn mic_targets(need: usize, packet: usize, rate: u32, speaker: bool) -> (usize, usize, usize) {
+    let reserve = if speaker {
+        (rate as usize / 200).max(packet / 2)
+    } else {
+        (rate as usize / 750).min(packet / 2)
+    };
+    let high = need + packet * 2 + if speaker { reserve * 2 } else { 0 };
+    (reserve, need + packet / 2 + reserve, high)
+}
+
+#[derive(Default)]
+struct MicFade {
+    last: f32,
+    from: f32,
+    remaining: usize,
+    length: usize,
+}
+
+impl MicFade {
+    fn start(&mut self, rate: u32) {
+        self.from = self.last;
+        self.length = (rate as usize / 400).max(1);
+        self.remaining = self.length;
+    }
+
+    // Bridge the last emitted sample to silence or a new resampler timeline.
+    fn next(&mut self, x: f32) -> f32 {
+        self.last = if self.remaining == 0 {
+            x
+        } else {
+            self.remaining -= 1;
+            let t = self.remaining as f32 / self.length as f32;
+            x + (self.from - x) * (t * t * (3.0 - 2.0 * t))
+        };
+        self.last
+    }
+}
+
 // At a render wake, keep enough input to reach the next complete capture
 // packet plus the scheduling reserve. Never count a late packet twice.
 fn mic_prime_frames(need: usize, packet: usize, reserve: usize, rate: u32, age_us: u64) -> usize {
     let elapsed = (age_us * rate as u64 / 1_000_000) as usize;
     need + packet.saturating_sub(elapsed) + reserve
+}
+
+#[test]
+fn speaker_buffer_and_discontinuity_fades() {
+    assert_eq!(mic_targets(144, 160, 48000, false), (64, 288, 464));
+    assert_eq!(mic_targets(144, 160, 48000, true), (240, 464, 944));
+    let mut fade = MicFade::default();
+    let mut last = fade.next(1.);
+    let mut worst = 0.0_f32;
+    for target in [0., -1., 1.] {
+        fade.start(48000);
+        for _ in 0..120 {
+            let x = fade.next(target);
+            worst = worst.max((x - last).abs());
+            last = x;
+        }
+        assert_eq!(last, target);
+    }
+    eprintln!("120-frame fade, max step {worst:.6}");
+    assert!(worst <= 0.026);
 }
 
 #[test]
@@ -1263,7 +1321,9 @@ pub(super) fn start_duplex(
             let mut bgm_clock = Drift::new(bgm_rate, info.sample_rate);
             let mut mic_src = Resampler::<MicFrame>::default();
             let mut guard = FeedbackGuard::new(info.sample_rate);
+            let mut guard_active = false;
             let mut startup = out_exclusive;
+            let mut fade = MicFade::default();
             let mut mic_primed = false;
             let mut bgm_primed = false;
             let mut tone_phase = 0.0f32;
@@ -1362,11 +1422,8 @@ pub(super) fn start_duplex(
 
                 let need_mic = ((frames as f64) * mic_ratio).ceil() as usize;
                 let packet = in_period as usize;
-                // Keep 1.33 ms for scheduling jitter in addition to the mean
-                // half-packet wait (1 ms still underruns on Realtek).
-                let reserve = (in_rate as usize / 750).min(packet / 2);
-                let mic_target = need_mic + packet / 2 + reserve;
-                let mic_high = need_mic + packet * 2;
+                let (reserve, mic_target, mic_high) =
+                    mic_targets(need_mic, packet, in_rate, speaker_mode);
                 let (head, tail) = mic_cons.as_slices();
                 let avail_mic = head.len() + tail.len();
                 let mut have_mic = avail_mic;
@@ -1382,6 +1439,11 @@ pub(super) fn start_duplex(
                                 ren_meters
                                     .dropped_frames
                                     .fetch_add((avail_mic - prime_at) as u32, Ordering::Relaxed);
+                            }
+                            if speaker_mode && mic_primed {
+                                fade.start(info.sample_rate);
+                                mic_src = Resampler::default();
+                                mic_clock.reset();
                             }
                             have_mic -= mic_cons.skip(avail_mic - prime_at);
                         }
@@ -1405,11 +1467,13 @@ pub(super) fn start_duplex(
                 let mut tone_left = ren_meters.test_tone_samples.load(Ordering::Relaxed);
                 let vocal_active = p.monitor_enabled || monitor_ramp > 0.0001;
 
+                if guard_active && !vocal_active {
+                    fade = MicFade::default();
+                    guard = FeedbackGuard::new(info.sample_rate);
+                    ren_meters.feedback_limited.store(false, Ordering::Relaxed);
+                }
+                guard_active = speaker_mode && vocal_active;
                 if !vocal_active {
-                    if speaker_mode {
-                        guard = FeedbackGuard::new(info.sample_rate);
-                        ren_meters.feedback_limited.store(false, Ordering::Relaxed);
-                    }
                     ren_meters.latency_us.store(0, Ordering::Relaxed);
                     ren_meters
                         .vocal_peak_db
@@ -1447,6 +1511,9 @@ pub(super) fn start_duplex(
                         Ordering::Relaxed,
                     );
                     if !mic_primed && !starting && have_mic >= prime_at {
+                        if speaker_mode {
+                            fade.start(info.sample_rate);
+                        }
                         mic_primed = true;
                         mic_clock.reset();
                         mic_src = Resampler::default();
@@ -1455,6 +1522,9 @@ pub(super) fn start_duplex(
                         let step = mic_clock.ratio(frames, have_mic, mic_target);
                         if have_mic < mic_src.needed(frames, step) {
                             mic_primed = false;
+                            if speaker_mode {
+                                fade.start(info.sample_rate);
+                            }
                             ren_meters.xruns.fetch_add(1, Ordering::Relaxed);
                         } else {
                             for _ in 0..frames {
@@ -1471,6 +1541,12 @@ pub(super) fn start_duplex(
                     }
                 } else {
                     mono_block.resize(frames, MicFrame::default());
+                }
+
+                if speaker_mode && vocal_active {
+                    for frame in &mut mono_block {
+                        frame.sample = fade.next(frame.sample);
+                    }
                 }
 
                 // 2. Pop & resample stereo QQ Music BGM (FIXED: bgm_prev/bgm_curr hold RAW input only!)
@@ -1544,7 +1620,7 @@ pub(super) fn start_duplex(
                     .store(delay_us, Ordering::Relaxed);
 
                 // 4. Unified DSP + Click-Free Ramp + Stereo Mix + Master Metering (no 3x code duplication!)
-                dsp.prepare_block(&p);
+                dsp.prepare_block_for_mode(&p, speaker_mode);
                 mix_l_block.clear();
                 mix_r_block.clear();
 
@@ -1570,12 +1646,12 @@ pub(super) fn start_duplex(
                         if clipped {
                             any_clip = true;
                         }
-                        let gain = if speaker_mode {
-                            monitor_ramp * guard.process(mono_block[f].sample)
+                        let (a, b) = if speaker_mode {
+                            guard.process_stereo(a, b, mono_block[f].sample)
                         } else {
-                            monitor_ramp
+                            (a, b)
                         };
-                        (a * gain, b * gain)
+                        (a * monitor_ramp, b * monitor_ramp)
                     } else {
                         (0.0, 0.0)
                     };
