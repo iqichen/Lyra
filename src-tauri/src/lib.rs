@@ -13,6 +13,7 @@ mod recording;
 mod qrc_crypto;
 mod settings;
 mod smtc;
+mod updater;
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -1275,6 +1276,7 @@ pub fn run() {
             #[cfg(windows)]
             spawn_middle_click_lock_hook(handle.clone(), Arc::clone(&state_for_setup));
             events::spawn_background_loops(handle, state_for_setup, media_rx);
+            updater::spawn_silent_updater();
             Ok(())
         })
         .run(tauri::generate_context!())

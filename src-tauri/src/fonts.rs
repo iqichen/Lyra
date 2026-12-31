@@ -7,6 +7,31 @@ use std::time::{Duration, UNIX_EPOCH};
 use crate::models::FontOption;
 
 const MAX_FONT_FILE_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB safety cap
+const DEFAULT_FONT_FILENAME: &str = "钉钉进步体.ttf";
+const DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../../fonts/钉钉进步体.ttf");
+
+/// Seeds the bundled default font into `dir` when the folder has no font files yet,
+/// so a single portable `Lyra.exe` ships with a crisp default lyric typeface out of the box.
+fn ensure_default_font(dir: &Path) {
+    let has_any_font = fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            entry.path().is_file()
+                && entry
+                    .path()
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| detect_font_format(&e.to_ascii_lowercase()).is_some())
+                    .unwrap_or(false)
+        });
+    if !has_any_font {
+        let target = dir.join(DEFAULT_FONT_FILENAME);
+        let _ = fs::write(target, DEFAULT_FONT_BYTES);
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ResolvedFontFile {
@@ -24,6 +49,7 @@ pub fn resolve_fonts_dir() -> PathBuf {
             .unwrap_or_else(|| Path::new("."))
             .join("fonts");
         let _ = fs::create_dir_all(&dev_dir);
+        ensure_default_font(&dev_dir);
         dev_dir
     }
 
@@ -33,11 +59,13 @@ pub fn resolve_fonts_dir() -> PathBuf {
             if let Some(parent) = exe.parent() {
                 let dir = parent.join("fonts");
                 let _ = fs::create_dir_all(&dir);
+                ensure_default_font(&dir);
                 return dir;
             }
         }
         let fallback = PathBuf::from("fonts");
         let _ = fs::create_dir_all(&fallback);
+        ensure_default_font(&fallback);
         fallback
     }
 }

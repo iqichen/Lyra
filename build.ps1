@@ -23,4 +23,18 @@ $srcExe = Join-Path $root 'src-tauri\target\release\lyra.exe'
 $dstExe = Join-Path $root 'Lyra.exe'
 Copy-Item -Force $srcExe $dstExe
 $sizeMb = [math]::Round((Get-Item $dstExe).Length / 1MB, 2)
+$sha256 = (Get-FileHash -Algorithm SHA256 $dstExe).Hash.ToLowerInvariant()
+$pkgVersion = (Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version
+$manifest = [ordered]@{
+    version   = $pkgVersion
+    sha256    = $sha256
+    url       = "https://github.com/iqichen/Lyra/releases/download/v$pkgVersion/Lyra.exe"
+    mirrorUrl = "https://gh-proxy.com/https://github.com/iqichen/Lyra/releases/download/v$pkgVersion/Lyra.exe"
+}
+$docsDir = Join-Path $root 'docs'
+if (Test-Path $docsDir) {
+    $manifestPath = Join-Path $docsDir 'version.json'
+    [System.IO.File]::WriteAllText($manifestPath, (($manifest | ConvertTo-Json -Depth 2) + "`n"), [System.Text.UTF8Encoding]::new($false))
+    Write-Host "Updated update manifest: $manifestPath (v$pkgVersion, sha256=$sha256)"
+}
 Write-Host "Build succeeded: $dstExe ($sizeMb MB)"
